@@ -1,0 +1,37 @@
+// swift-tools-version:6.0
+import PackageDescription
+
+// Module boundaries (docs/design.md 2.1). The compiler enforces them: build with
+// `--explicit-target-dependency-import-check error` (nix/package.nix does) and an import of a
+// target that isn't listed below fails. scripts/check-imports.sh covers what SwiftPM can't
+// see, such as TeaWMCore importing AppKit.
+let package = Package(
+    name: "Teacup",
+    platforms: [.macOS(.v15)],
+    products: [
+        .executable(name: "Teacup", targets: ["Teacup"]),
+        .executable(name: "TeaWMApp", targets: ["TeaWMApp"]),
+        .executable(name: "TeaUtilsApp", targets: ["TeaUtilsApp"]),
+    ],
+    targets: [
+        // Shared foundation: app shell, menubar, control socket, CLI. No features of its own.
+        .target(name: "TeaKit"),
+        // Pure layout model: value types only, no AppKit or AX, so it can be tested exhaustively.
+        .target(name: "TeaWMCore", swiftSettings: [.swiftLanguageMode(.v6)]),
+        // The window manager's macOS layer. Must never depend on TeaUtils.
+        .target(name: "TeaWM", dependencies: ["TeaKit", "TeaWMCore"]),
+        // The utilities from mac-utils. Must never depend on TeaWM.
+        .target(name: "TeaUtils", dependencies: ["TeaKit"]),
+
+        // Three thin executables, one per app (design 2.4). Each only lists its modules.
+        .executableTarget(name: "Teacup", dependencies: ["TeaKit", "TeaWM", "TeaUtils"]),
+        .executableTarget(name: "TeaWMApp", dependencies: ["TeaKit", "TeaWM"]),
+        .executableTarget(name: "TeaUtilsApp", dependencies: ["TeaKit", "TeaUtils"]),
+
+        .testTarget(name: "TeaKitTests", dependencies: ["TeaKit"]),
+        .testTarget(name: "TeaWMCoreTests", dependencies: ["TeaWMCore"], swiftSettings: [.swiftLanguageMode(.v6)]),
+    ],
+    // Swift 5 mode outside the pure core: event tap and AX callbacks don't fit strict
+    // concurrency checking well, as mac-utils found.
+    swiftLanguageModes: [.v5]
+)

@@ -1,0 +1,70 @@
+import Foundation
+
+/// A feature module's identity. TeaKit knows the IDs (it has to, to stop two apps running the
+/// same module) but nothing else about the modules themselves.
+public struct ModuleID: RawRepresentable, Hashable, Comparable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let wm = ModuleID(rawValue: "wm")
+    public static let utils = ModuleID(rawValue: "utils")
+
+    public var description: String { rawValue }
+    public static func < (a: ModuleID, b: ModuleID) -> Bool { a.rawValue < b.rawValue }
+}
+
+/// One of the three apps the repo builds (design 2.4).
+public struct AppSpec: Hashable, Sendable {
+    /// Bundle and executable name, e.g. `TeaWM`.
+    public let name: String
+    /// Name of the CLI symlink, e.g. `tea-wm`. Also names the state directory, so each app gets
+    /// its own socket; the dev builds are kept apart by their XDG directories instead.
+    public let cliName: String
+    /// Bundle ID of the installed app. The dev build adds `.dev`.
+    public let bundleID: String
+    public let modules: Set<ModuleID>
+
+    public static let teacup = AppSpec(name: "Teacup", cliName: "teacup", bundleID: "party.samtee.Teacup", modules: [.wm, .utils])
+    public static let teaWM = AppSpec(name: "TeaWM", cliName: "tea-wm", bundleID: "party.samtee.TeaWM", modules: [.wm])
+    public static let teaUtils = AppSpec(name: "TeaUtils", cliName: "tea-utils", bundleID: "party.samtee.TeaUtils", modules: [.utils])
+
+    public static let all: [AppSpec] = [.teacup, .teaWM, .teaUtils]
+
+    public static let devSuffix = ".dev"
+
+    /// The bundle IDs this app can run under: installed and dev.
+    public var bundleIDs: [String] { [bundleID, bundleID + Self.devSuffix] }
+
+    /// The app a bundle ID belongs to, dev builds included.
+    public static func forBundleID(_ id: String) -> AppSpec? {
+        all.first { $0.bundleIDs.contains(id) }
+    }
+}
+
+/// Another running teacup app that provides a module this one also provides.
+public struct Conflict: Equatable, Sendable, CustomStringConvertible {
+    public let bundleID: String
+    public let pid: Int32
+    public let app: AppSpec
+    public let shared: Set<ModuleID>
+
+    public var description: String {
+        let dev = bundleID.hasSuffix(AppSpec.devSuffix) ? " Dev" : ""
+        return "\(app.name)\(dev) (pid \(pid)) already provides \(shared.sorted().map(\.rawValue).joined(separator: ", "))"
+    }
+}
+
+/// The no-double-running rule (design 2.4): an app refuses to start if any other running
+/// teacup app, installed or dev, shares one of its modules. TeaWM and TeaUtils can run
+/// together; Teacup can't run next to either, nor next to a second copy of itself.
+///
+/// `running` is every (bundle ID, pid) pair that is alive; unknown bundle IDs and `ownPID`
+/// are ignored.
+public func findConflicts(for app: AppSpec, ownPID: Int32, running: [(bundleID: String, pid: Int32)]) -> [Conflict] {
+    running.compactMap { entry in
+        guard entry.pid != ownPID, let other = AppSpec.forBundleID(entry.bundleID) else { return nil }
+        let shared = app.modules.intersection(other.modules)
+        guard !shared.isEmpty else { return nil }
+        return Conflict(bundleID: entry.bundleID, pid: entry.pid, app: other, shared: shared)
+    }
+}

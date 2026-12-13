@@ -1,0 +1,21 @@
+# Config for the signed dev run: `nix run .#dev`, `.#dev-wm` or `.#dev-utils`.
+#
+# The dev app gets `--config dev-config.toml` instead of ~/.config/teacup/config.toml, so
+# trying settings here never touches the installed copy. Nothing reads it yet: the config
+# parser arrives in roadmap step 2. The sketch below is from docs/design.md 5.1.
+
+# [keys]
+# super = "ctrl-cmd"
+
+# [keybinds]
+# super-enter = "open -a Ghostty"
+
+# [wm]
+# enabled = true
+# new_column_width = "auto"
+# width_presets = ["1/2"]
+
+# [caps_lock]
+# enabled = true
+# tap = "escape"
+# hold = "super"

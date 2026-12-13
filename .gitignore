@@ -3,3 +3,5 @@
 result
 result-*
 .DS_Store
+.swiftpm/
+*.xcodeproj
