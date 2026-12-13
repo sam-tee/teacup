@@ -65,15 +65,33 @@ public struct ModuleCommand: Sendable {
 public final class TeaHost {
     public let input: InputCentre
     public let warnings: WarningCentre
+    /// This app's own state directory (`$XDG_STATE_HOME/<cli>`), already created, owner-only.
+    /// Modules keep their files here, e.g. the WM's `wm-layout.json`.
+    public let stateDirectory: URL
     private let store: ConfigStore
+    private let rebuild: () -> Void
+    private let setTitle: (String?) -> Void
 
-    init(input: InputCentre, warnings: WarningCentre, store: ConfigStore) {
+    init(input: InputCentre, warnings: WarningCentre, store: ConfigStore, stateDirectory: URL,
+         rebuildBindings: @escaping () -> Void, setStatusTitle: @escaping (String?) -> Void) {
         self.input = input
         self.warnings = warnings
         self.store = store
+        self.stateDirectory = stateDirectory
+        self.rebuild = rebuildBindings
+        self.setTitle = setStatusTitle
     }
 
     public var config: TeaConfig { store.config }
+
+    /// Runs every module's `apply` again with the config in force and swaps in the new binding
+    /// table. For a module whose bindings depend on runtime state (the WM switched off from the
+    /// menu must stop swallowing its keys) rather than only on the config.
+    public func rebuildBindings() { rebuild() }
+
+    /// Short text next to the menubar icon (the WM's workspace number), or nil for the icon
+    /// alone. Last caller wins; only one module should use it.
+    public func setStatusTitle(_ text: String?) { setTitle(text) }
 }
 
 /// The module checks `TeaApp.main` and the CLI both make: the executable's modules must match

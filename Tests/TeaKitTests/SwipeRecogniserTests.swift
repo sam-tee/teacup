@@ -99,18 +99,62 @@ private func swipe(_ f: inout Fingers, x: Double = 0, y: Double = 0) -> [Gesture
         #expect(run(&r, samples) == [])
     }
 
-    @Test func fingerCountChangeEndsTheSwipe() {
+    /// A finger dropping out for a moment (3, 2, 2, 3 in the spike's log) is the same swipe:
+    /// travel before and after it adds up, and it fires once.
+    @Test func fingerBlipIsTheSameSwipe() {
         var r = SwipeRecogniser()
         var f = Fingers()
         var samples = [f.sample, f.move(-0.04, 0), f.move(-0.04, 0)] // 0.08
-        // One finger lifts and lands again: travel before it doesn't count.
         let three = f.positions
         f.positions.removeLast()
-        samples.append(f.move(-0.02, 0))
+        samples.append(f.move(-0.02, 0)) // two fingers: skipped
         f.positions.append((3, three[2].x - 0.02, three[2].y))
         samples.append(f.sample)
-        samples += [f.move(-0.04, 0), f.move(-0.04, 0)] // 0.08 again
-        #expect(run(&r, samples) == [])
+        samples += [f.move(-0.04, 0), f.move(-0.04, 0), f.move(-0.04, 0)]
+        #expect(run(&r, samples) == [.left])
+    }
+
+    /// Once macOS turns the swipe into scrolling, gesture events with no touches arrive
+    /// between the three-finger ones. They used to reset the swipe on every other event, so
+    /// it never got far enough to fire. Replayed from the spike's unfiltered log (2.807 s on).
+    @Test func emptySamplesInBetweenAreSkipped() {
+        let empty = { (t: TimeInterval) in GestureSample(time: t, touches: []) }
+        let three = { (t: TimeInterval, xs: [Double]) in
+            GestureSample(time: t, touches: xs.enumerated().map { Touch(id: $0.offset, x: $0.element, y: 0.5) })
+        }
+        let samples = [
+            three(2.807, [0.67, 0.50, 0.81]),
+            three(2.811, [0.65, 0.49, 0.80]),
+            three(2.824, [0.64, 0.47, 0.79]),
+            three(2.828, [0.63, 0.46, 0.78]),
+            three(2.836, [0.61, 0.45, 0.76]),
+            three(2.844, [0.59, 0.43, 0.74]), // 0.073 so far
+            three(2.858, [0.58, 0.42, 0.73]),
+            empty(2.858), // scroll began
+            three(2.874, [0.55, 0.40, 0.71]),
+            empty(2.874),
+            three(2.891, [0.50, 0.37, 0.67]), // 0.147: fires
+            empty(2.891),
+            three(2.907, [0.46, 0.35, 0.64]),
+            empty(2.924),
+        ]
+        var r = SwipeRecogniser()
+        #expect(run(&r, samples) == [.left])
+    }
+
+    /// Lifting the fingers sends no event that says so; the swipe ends once three-finger
+    /// samples stop.
+    @Test func liftingEndsTheSwipeAfterTheIdleTimeout() {
+        var r = SwipeRecogniser()
+        var f = Fingers()
+        var samples = swipe(&f, x: -1)
+        f.positions.removeLast()
+        samples.append(f.move(0, 0)) // two fingers
+        samples.append(GestureSample(time: f.time + 0.005, touches: [])) // none
+        f.positions.append((3, 0.6, 0.49))
+        samples.append(f.move(0, 0, after: 0.2)) // down again, later
+        samples += swipeDeltas.map { f.move(-$0, 0) }
+        #expect(run(&r, samples) == [.left, .right])
     }
 
     @Test func otherFingerCountsAreIgnored() {
@@ -126,15 +170,6 @@ private func swipe(_ f: inout Fingers, x: Double = 0, y: Double = 0) -> [Gesture
         #expect(run(&four, swipe(&f, x: -1)) == [])
         f.positions.append((4, 0.7, 0.5))
         #expect(run(&four, swipe(&f, x: -1)) == [.left])
-    }
-
-    @Test func emptyTouchListEndsTheSwipe() {
-        var r = SwipeRecogniser()
-        var f = Fingers()
-        _ = run(&r, [f.sample, f.move(-0.06, 0)])
-        #expect(r.isTracking)
-        #expect(r.feed(GestureSample(time: f.time + 0.01, touches: [])) == nil)
-        #expect(!r.isTracking)
     }
 
     @Test func dominantAxisWins() {
@@ -187,5 +222,78 @@ private func swipe(_ f: inout Fingers, x: Double = 0, y: Double = 0) -> [Gesture
         #expect(!rule.swallows(.scroll(more)))
         #expect(!SwallowRule.none.swallows(.gesture(three)))
         #expect(SwallowRule.none.union(rule) == rule)
+    }
+
+    /// Hover and click-to-focus watch the pointer; nothing may take it from other apps.
+    @Test func pointerAlwaysPassesThrough() {
+        let rule = SwallowRule(gestureFingers: [3], scrollModifiers: [[], [.control, .command]])
+        for kind in [PointerSample.Kind.moved, .leftDown] {
+            #expect(!rule.swallows(.pointer(PointerSample(kind: kind, time: 0, x: 10, y: 10))))
+            #expect(!rule.swallows(.pointer(PointerSample(kind: kind, time: 0, x: 10, y: 10, modifiers: [.control, .command]))))
+        }
+    }
+}
+
+/// `#expect` can't take a mutating call.
+private func take(_ f: inout SwipeScrollFilter, _ s: ScrollSample) -> Bool {
+    f.swallows(s)
+}
+
+@Suite struct SwipeScrollFilterTests {
+    private func scroll(_ t: TimeInterval, _ phase: ScrollSample.Phase = .changed, momentum: ScrollSample.Momentum = .none) -> ScrollSample {
+        ScrollSample(time: t, deltaX: -26, deltaY: 1, continuous: true, phase: phase, momentum: momentum)
+    }
+
+    /// The spike's three-finger swipe: scrolling begins 13 ms after a three-finger sample,
+    /// and everything up to the end of its momentum is the swipe's.
+    @Test func swipeScrollingIsSwallowedThroughItsMomentum() {
+        var f = SwipeScrollFilter()
+        f.gesture(at: 2.844, swiping: true)
+        #expect(take(&f, scroll(2.857, .began)))
+        f.gesture(at: 2.874, swiping: true)
+        #expect(take(&f, scroll(2.874)))
+        #expect(take(&f, scroll(2.907, .ended)))
+        #expect(take(&f, scroll(2.910, .none, momentum: .begin)))
+        #expect(take(&f, scroll(3.300, .none, momentum: .continue)))
+        #expect(take(&f, scroll(3.600, .none, momentum: .end)))
+    }
+
+    @Test func twoFingerScrollingPasses() {
+        var f = SwipeScrollFilter()
+        f.gesture(at: 1.568, swiping: false) // two fingers
+        #expect(!take(&f, scroll(1.591, .began)))
+        #expect(!take(&f, scroll(1.608)))
+        #expect(!take(&f, scroll(1.676, .ended)))
+        #expect(!take(&f, scroll(1.681, .none, momentum: .begin)))
+    }
+
+    /// A two-finger scroll well after a swipe isn't the swipe's.
+    @Test func laterScrollingPasses() {
+        var f = SwipeScrollFilter()
+        f.gesture(at: 1.0, swiping: true)
+        #expect(take(&f, scroll(1.01, .began)))
+        #expect(take(&f, scroll(1.05, .ended)))
+        #expect(!take(&f, scroll(2.0, .began)))
+        #expect(!take(&f, scroll(2.1)))
+        #expect(!take(&f, scroll(2.2, .none, momentum: .continue)))
+    }
+
+    /// A third finger landing on a two-finger scroll turns it into a swipe.
+    @Test func thirdFingerTakesOverAScroll() {
+        var f = SwipeScrollFilter()
+        #expect(!take(&f, scroll(1.0, .began)))
+        f.gesture(at: 1.05, swiping: true)
+        #expect(take(&f, scroll(1.06)))
+        #expect(take(&f, scroll(1.2, .ended)))
+    }
+
+    @Test func wheelScrollingPassesUnlessFingersAreSwiping() {
+        var f = SwipeScrollFilter()
+        let wheel = ScrollSample(time: 5, deltaX: 0, deltaY: 3, continuous: false)
+        #expect(!take(&f, wheel))
+        f.gesture(at: 5.95, swiping: true)
+        var next = wheel
+        next.time = 6
+        #expect(take(&f, next))
     }
 }

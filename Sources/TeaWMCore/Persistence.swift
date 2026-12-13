@@ -1,0 +1,236 @@
+import Foundation
+
+// Saving and restoring the layout (design 4.9), the startup sync, and the queries the CLI
+// prints as JSON.
+
+extension WMCore {
+    // MARK: - Snapshot
+
+    func ref(_ id: WindowID) -> WindowRef {
+        let w = windows[id]
+        return WindowRef(id: id, pid: w?.pid ?? 0, tabs: w?.tabs ?? [])
+    }
+
+    /// The layout as saved: workspaces, columns, widths, floating frames, focus and the
+    /// handled-window set. `handle` emits it in a `save` effect whenever it changes.
+    public func snapshot() -> WMSnapshot {
+        let spaces = workspaces.map { w in
+            WorkspaceSnapshot(
+                number: w.number,
+                columns: w.columns.map { c in
+                    ColumnSnapshot(windows: c.windows.map(ref), activeRow: c.activeRow, width: c.saved, previous: c.previous)
+                },
+                viewOffset: w.viewOffset,
+                focusHistory: w.focusHistory.compactMap { windows[$0]?.key },
+                floating: w.floating.map { FloatingSnapshot(window: ref($0), frame: windows[$0]?.floatFrame) },
+                minimised: w.away.map {
+                    AwaySnapshot(window: ref($0.id), column: $0.column, width: $0.width,
+                                 wasFloating: $0.wasFloating, frame: windows[$0.id]?.floatFrame)
+                }
+            )
+        }
+        return WMSnapshot(version: WMSnapshot.currentVersion, current: currentWorkspace, previous: previousWorkspace,
+                          workspaces: spaces,
+                          sticky: sticky.map { FloatingSnapshot(window: ref($0), frame: windows[$0]?.floatFrame) },
+                          handled: handled.sorted())
+    }
+
+    // MARK: - Sync and restore
+
+    mutating func sync(_ list: [WindowFacts], focused: WindowID?, time: TimeInterval) {
+        let first = !hasSynced
+        hasSynced = true
+        if first, let snap = pendingRestore { restoreLayout(snap, live: list) }
+        pendingRestore = nil
+        let restoredFocus = first ? focusedWindow : nil
+
+        // Forget what's gone. A tab group lives on if any of its tabs is still listed.
+        let listed = Set(list.map(\.id))
+        for id in windows.keys.sorted() where !listed.contains(id) {
+            if let tab = windows[id]?.tabs.last(where: listed.contains) {
+                rename(id, to: tab)
+            } else {
+                forget(id, time: nil)
+            }
+        }
+        for f in list {
+            if let o = owner(of: f.id) {
+                if o != f.id { rename(o, to: f.id) }
+                update(f.id, from: f)
+            } else {
+                adopt(f, takeFocus: false)
+            }
+        }
+        // Keys of windows that no longer exist can never come back (IDs aren't reused until
+        // a reboot, and then the pid differs).
+        let live = Set(windows.values.flatMap { w in ([w.id] + w.tabs).map { WindowKey(id: $0, pid: w.pid) } })
+        handled = handled.intersection(live)
+
+        if first {
+            // Without a saved focus, start where macOS has focus.
+            if restoredFocus == nil, let f = focused, let o = owner(of: f), let w = windows[o], !w.isAway {
+                if let n = workspaceOf(o) { switchTo(n, reason: .startup) }
+                setFocus(o, reason: .startup)
+            }
+            // Take the windows back: focus the current workspace's window either way.
+            step.reason = .startup
+            step.refocus = focusedWindow != nil
+        }
+    }
+
+    /// Rebuilds the saved layout from the windows that still exist, matched by window ID and
+    /// pid. Matched windows skip the rules and the "new column" placement entirely.
+    mutating func restoreLayout(_ snap: WMSnapshot, live: [WindowFacts]) {
+        guard snap.version == WMSnapshot.currentVersion else { return }
+        var byKey: [WindowKey: WindowFacts] = [:]
+        for f in live { byKey[f.key] = f }
+
+        /// Creates the record for a saved window if any of its IDs is live, under the live ID.
+        func take(_ r: WindowRef) -> WindowID? {
+            let ids = [r.id] + r.tabs
+            guard let liveID = ids.first(where: { byKey[WindowKey(id: $0, pid: r.pid)] != nil }),
+                  windows[liveID] == nil, let f = byKey[WindowKey(id: liveID, pid: r.pid)] else { return nil }
+            var w = ManagedWindow(facts: f)
+            w.tabs = ids.filter { $0 != liveID }
+            w.fullscreenPolicy = evaluateRules(f).nativeFullscreen ?? .placeholder
+            windows[liveID] = w
+            return liveID
+        }
+
+        // Saved key → live ID, for the focus histories (which can name sticky windows).
+        var idsByKey: [WindowKey: WindowID] = [:]
+        for fs in snap.sticky {
+            guard let id = take(fs.window) else { continue }
+            idsByKey[fs.window.key] = id
+            windows[id]?.isFloating = true
+            windows[id]?.isSticky = true
+            windows[id]?.floatFrame = fs.frame
+            sticky.append(id)
+        }
+        for s in snap.workspaces where (1 ... Self.workspaceCount).contains(s.number) {
+            for r in s.columns.flatMap(\.windows) + s.floating.map(\.window) + s.minimised.map(\.window) {
+                if let id = take(r) { idsByKey[r.key] = id }
+            }
+        }
+
+        // Each window goes in one place, even if a damaged file names it twice.
+        var placed: Set<WindowID> = Set(sticky)
+        func claim(_ key: WindowKey) -> WindowID? {
+            guard let id = idsByKey[key], placed.insert(id).inserted else { return nil }
+            return id
+        }
+
+        for s in snap.workspaces where (1 ... Self.workspaceCount).contains(s.number) {
+            let n = s.number
+            var columns: [Column] = []
+            for cs in s.columns {
+                let ids = cs.windows.compactMap { claim($0.key) }
+                guard !ids.isEmpty else { continue }
+                var col = Column(windows: ids, width: cs.width.spec, source: cs.width.source)
+                col.previous = cs.previous
+                col.activeRow = min(max(cs.activeRow, 0), ids.count - 1)
+                columns.append(col)
+            }
+            var floating: [WindowID] = []
+            for fs in s.floating {
+                guard let id = claim(fs.window.key) else { continue }
+                windows[id]?.isFloating = true
+                windows[id]?.floatFrame = fs.frame
+                floating.append(id)
+            }
+            var away: [AwayEntry] = []
+            for a in s.minimised {
+                guard let id = claim(a.window.key) else { continue }
+                windows[id]?.isHidden = true // `update` brings it back if it isn't any more
+                windows[id]?.isFloating = a.wasFloating
+                windows[id]?.floatFrame = a.frame
+                away.append(AwayEntry(id: id, column: a.column, width: a.width, wasFloating: a.wasFloating))
+            }
+            withWorkspace(n) { ws in
+                ws.columns = columns
+                ws.floating = floating
+                ws.away = away
+                ws.viewOffset = s.viewOffset
+                ws.focusHistory = s.focusHistory.compactMap { idsByKey[$0] }
+            }
+        }
+        // Records `take` made for windows a damaged file named twice and that never got a place.
+        for id in windows.keys where locate(id) == nil { windows[id] = nil }
+        if (1 ... Self.workspaceCount).contains(snap.current) { currentWorkspace = snap.current }
+        previousWorkspace = snap.previous.flatMap { (1 ... Self.workspaceCount).contains($0) ? $0 : nil }
+        handled = Set(snap.handled)
+        for id in windows.keys { if let k = windows[id]?.key { handled.insert(k) } }
+    }
+
+    // MARK: - Rescue
+
+    /// Frames that bring every window back on screen, for quit (including turning the WM
+    /// off) and `teacup wm rescue` (4.9). Each window gets the frame it has on its own
+    /// workspace (as if that were shown), moved and if need be shrunk into its screen's
+    /// visible frame. Minimised and fullscreen windows are left alone.
+    public func rescueFrames() -> [WindowID: Rect] {
+        var out: [WindowID: Rect] = [:]
+        for w in workspaces {
+            guard let s = screen(for: w.number) else { continue }
+            for (id, r) in arrange(w.number) { out[id] = r.clamped(into: s.visibleFrame).rounded() }
+        }
+        if let s = screen(for: currentWorkspace) {
+            for id in sticky where !(windows[id]?.isAway ?? true) {
+                out[id] = floatFrame(id, on: s).clamped(into: s.visibleFrame).rounded()
+            }
+        }
+        return out
+    }
+
+    // MARK: - Queries
+
+    /// Whether the ID is a managed window or one of its tabs.
+    public func knows(_ id: WindowID) -> Bool { owner(of: id) != nil }
+
+    public func window(_ id: WindowID) -> WindowInfo? {
+        guard let o = owner(of: id), let w = windows[o] else { return nil }
+        let loc = locate(o)
+        var column: Int?, row: Int?
+        if case .tiled(_, let c, let r)? = loc { (column, row) = (c, r) }
+        let workspace: Int? = switch loc {
+        case .tiled(let n, _, _)?, .floating(let n)?, .away(let n)?: n
+        default: nil
+        }
+        return WindowInfo(id: o, pid: w.pid, bundleID: w.bundleID, title: w.title, workspace: workspace,
+                          layout: w.isFloating ? .floating : .tiled, isSticky: w.isSticky,
+                          isMinimised: w.isHidden, isFullscreen: w.isFullscreen,
+                          isFocused: focusedWindow == o, column: column, row: row,
+                          frame: targetFrames[o], tabs: w.tabs)
+    }
+
+    /// Every managed window, by workspace, then column and row, then floating; sticky last.
+    public func windowList() -> [WindowInfo] {
+        var ids: [WindowID] = []
+        for w in workspaces {
+            ids += w.columns.flatMap(\.windows) + w.floating + w.away.map(\.id)
+        }
+        ids += sticky
+        return ids.compactMap(window)
+    }
+
+    public func workspaceList() -> [WorkspaceInfo] {
+        workspaces.map { w in
+            WorkspaceInfo(number: w.number, screen: w.screen, isCurrent: w.number == currentWorkspace,
+                          isPrevious: w.number == previousWorkspace,
+                          focusedWindow: focusedWindow(on: w.number),
+                          columns: w.columns.map(\.windows), floating: w.floating, minimised: w.away.map(\.id),
+                          windowCount: w.columns.reduce(0) { $0 + $1.windows.count } + w.floating.count + w.away.count)
+        }
+    }
+
+    /// A column's width setting, for tests and `state --json`.
+    public func columnWidth(workspace n: Int, column c: Int) -> SavedWidth? {
+        guard (1 ... Self.workspaceCount).contains(n), ws(n).columns.indices.contains(c) else { return nil }
+        return ws(n).columns[c].saved
+    }
+
+    /// The strip's scroll position on a workspace (points).
+    public func viewOffset(workspace n: Int) -> Double {
+        (1 ... Self.workspaceCount).contains(n) ? ws(n).viewOffset : 0
+    }
+}

@@ -2,7 +2,7 @@ import AppKit
 import os
 
 /// Logging subsystem: the running bundle's ID, so a dev build (`….dev`) logs separately from
-/// the installed copy. `log stream --predicate 'subsystem == "party.samtee.TeaWM.dev"'`.
+/// the installed copy. `/usr/bin/log stream --predicate 'subsystem == "party.samtee.TeaWM.dev"'`.
 public enum Log {
     /// The app's own ID when there's no bundle (a bare binary); set by `TeaApp.main`.
     nonisolated(unsafe) static var fallbackSubsystem = AppSpec.teacup.bundleID

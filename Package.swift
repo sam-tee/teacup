@@ -30,6 +30,9 @@ let package = Package(
 
         .testTarget(name: "TeaKitTests", dependencies: ["TeaKit"]),
         .testTarget(name: "TeaWMCoreTests", dependencies: ["TeaWMCore"], swiftSettings: [.swiftLanguageMode(.v6)]),
+        // The adapter's pure parts: the [wm] config section, bindings, gesture directions.
+        // Nothing here touches AX or the window server, so it runs in the nix sandbox.
+        .testTarget(name: "TeaWMTests", dependencies: ["TeaWM", "TeaKit", "TeaWMCore"]),
     ],
     // Swift 5 mode outside the pure core: event tap and AX callbacks don't fit strict
     // concurrency checking well, as mac-utils found.

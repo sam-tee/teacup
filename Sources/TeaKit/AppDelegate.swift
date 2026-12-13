@@ -10,7 +10,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let store: ConfigStore
     let input = InputCentre()
     let warnings = WarningCentre()
-    private(set) lazy var host = TeaHost(input: input, warnings: warnings, store: store)
+    private(set) lazy var host = TeaHost(
+        input: input, warnings: warnings, store: store, stateDirectory: Paths.stateDir(for: spec),
+        rebuildBindings: { [weak self] in self?.rebuildBindings() },
+        setStatusTitle: { [weak self] in self?.setStatusTitle($0) }
+    )
     private(set) lazy var notifier = Notifier(appName: displayName)
 
     private var statusItem: NSStatusItem?
@@ -112,6 +116,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for module in modules { module.apply(config, bindings: &registrar) }
         input.setBindings(registrar.build())
         return registrar.problems
+    }
+
+    /// A module's runtime state changed what it binds (`TeaHost.rebuildBindings`). Clashes
+    /// were already reported when the config was loaded; anything new is only logged.
+    private func rebuildBindings() {
+        for p in apply(store.config) where !store.problems.contains(p) {
+            log.warning("\(p, privacy: .public)")
+        }
+    }
+
+    private func setStatusTitle(_ text: String?) {
+        guard let item = statusItem, let button = item.button else { return }
+        if let text, !text.isEmpty {
+            item.length = NSStatusItem.variableLength
+            button.title = text
+            button.imagePosition = .imageLeading
+        } else {
+            button.title = ""
+            button.imagePosition = .imageOnly
+            item.length = NSStatusItem.squareLength
+        }
     }
 
     private func inputStateChanged() {
@@ -375,7 +400,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                          disabledByTimeout: c.timeouts, disabledByUserInput: c.userInputDisables,
                          slowestCallbackMicroseconds: c.maxCallbackNs / 1000,
                          lastEventSecondsAgo: c.lastEventNs == 0 ? nil : (now &- c.lastEventNs) / 1_000_000_000,
-                         bindings: table.count, subscribers: input.subscriberCount),
+                         bindings: table.count, subscribers: input.subscriberCount,
+                         gestures: input.gestureStats.events == 0 ? nil : input.gestureStats.summary),
             bindings: table.sorted.map { .init(id: $0.id, combo: $0.combo.display, command: keybindCommands[$0.id]) },
             warnings: warnings.all.map { .init(source: $0.source, message: $0.message) }
         )

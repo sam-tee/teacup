@@ -336,6 +336,27 @@ public struct SectionReader: Sendable {
         return result
     }
 
+    /// Reads an array of tables such as `[[wm.rules]]`, one `body` call per table, each with its
+    /// own reader whose path is `wm.rules[i]` (0-based), so its problems and unknown keys say
+    /// which entry they're in. Nil if the key is missing or isn't an array of tables (that's a
+    /// problem too).
+    public mutating func tables<T>(_ key: String, _ body: (Int, inout SectionReader) -> T) -> [T]? {
+        guard let v = value(key) else { return nil }
+        guard case .array(let items) = v else { mismatch(key, "an array of tables ([[\(name(key))]])", v); return nil }
+        var out: [T] = []
+        for (i, item) in items.enumerated() {
+            guard case .table(let t) = item else {
+                problems.append("\(name(key))[\(i)]: expected a table, found \(item.typeName)")
+                continue
+            }
+            var sub = SectionReader(path: "\(name(key))[\(i)]", values: t, superModifiers: superModifiers)
+            out.append(body(i, &sub))
+            problems += sub.finish()
+            declaredBindings += sub.declaredBindings
+        }
+        return out
+    }
+
     /// The problems, plus one for each key nobody read.
     func finish() -> [String] {
         guard !acceptsAll else { return problems }

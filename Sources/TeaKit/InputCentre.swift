@@ -3,7 +3,7 @@ import ApplicationServices
 import os
 
 /// The one session-level event tap every module registers with (design 2.2): key bindings,
-/// trackpad gestures and scrolling.
+/// trackpad gestures, scrolling, and (for subscribers that ask) pointer moves and clicks.
 ///
 /// Rules the tap keeps, because it sits in front of every app:
 ///  * **Swallow only teacup's own keys.** Spike 1 found that a session tap that swallows an
@@ -36,6 +36,8 @@ public final class InputCentre {
     var onStateChange: (() -> Void)?
 
     let counters = TapCounters()
+    /// What the gesture events decoded to, for `status`: where swipes stop if they do.
+    public private(set) var gestureStats = GestureStats()
     private let shared = TapShared()
     private var tap: InputTap?
     private var pollTimer: Timer?
@@ -45,6 +47,7 @@ public final class InputCentre {
 
     private struct Subscriber {
         let swallow: SwallowRule
+        let pointer: Bool
         let handler: @MainActor (InputSample) -> Void
     }
     private var subscribers: [String: Subscriber] = [:]
@@ -67,8 +70,15 @@ public final class InputCentre {
     /// Delivers every gesture and scroll sample to `handler` on the main actor, until
     /// `unsubscribe(id:)`. `swallow` says which of them other apps must not see; it's fixed
     /// when subscribing, because the tap decides on its own thread before the handler runs.
-    public func subscribe(id: String, swallow: SwallowRule = .none, handler: @escaping @MainActor (InputSample) -> Void) {
-        subscribers[id] = Subscriber(swallow: swallow, handler: handler)
+    /// Subscribing again with the same `id` replaces the earlier subscription.
+    ///
+    /// With `pointer`, the handler also gets mouse moves (throttled to about 60 a second, the
+    /// latest position always delivered) and left mouse-downs. Those always pass through to
+    /// other apps. Samples from the tap reach the main actor in the order they happened, so a
+    /// click arrives before anything an app does in response to it.
+    public func subscribe(id: String, swallow: SwallowRule = .none, pointer: Bool = false,
+                          handler: @escaping @MainActor (InputSample) -> Void) {
+        subscribers[id] = Subscriber(swallow: swallow, pointer: pointer, handler: handler)
         publishSubscribers()
     }
 
@@ -82,14 +92,47 @@ public final class InputCentre {
     private func publishSubscribers() {
         let rule = subscribers.values.reduce(SwallowRule.none) { $0.union($1.swallow) }
         let wanted = !subscribers.isEmpty
+        let pointer = subscribers.values.contains { $0.pointer }
         shared.update {
             $0.swallow = rule
             $0.wantsSamples = wanted
+            $0.wantsPointer = pointer
         }
     }
 
+    /// Touches are read here, on the main thread, as the spike and AeroSwipe read them. On the
+    /// tap's own thread `NSEvent(cgEvent:)` gave no three-finger touches at all in the first
+    /// test day (swipes never registered, and almost nothing was swallowed).
+    ///
+    /// The touches are AeroSwipe's choice: every touch on the pad except resting ones (a palm
+    /// or thumb lying still) and those lifting off.
+    fileprivate func gestureEvent(_ event: CGEvent, time: TimeInterval) {
+        gestureStats.events &+= 1
+        guard let ns = NSEvent(cgEvent: event), ns.type == .gesture else {
+            gestureStats.undecoded &+= 1
+            return
+        }
+        let touches = ns.allTouches()
+            .filter { !$0.isResting && $0.phase != .ended && $0.phase != .cancelled }
+            .enumerated().map { i, t in
+                Touch(id: (t.identity as? NSObject)?.hash ?? i,
+                      x: Double(t.normalizedPosition.x), y: Double(t.normalizedPosition.y))
+            }
+        let sample = GestureSample(time: time, touches: touches, modifiers: KeyCombo.Modifiers(eventFlags: event.flags.rawValue))
+        gestureStats.count(fingers: sample.fingers)
+        if shared.snapshot.swallow.gestureFingers.contains(sample.fingers) {
+            gestureStats.swipeFingerSamples &+= 1
+            shared.update { $0.lastSwipeSample = max($0.lastSwipeSample, time) }
+        }
+        deliver(.gesture(sample))
+    }
+
     fileprivate func deliver(_ sample: InputSample) {
-        for s in subscribers.values { s.handler(sample) }
+        if case .pointer = sample {
+            for s in subscribers.values where s.pointer { s.handler(sample) }
+        } else {
+            for s in subscribers.values { s.handler(sample) }
+        }
     }
 
     // MARK: Lifecycle
@@ -130,6 +173,13 @@ public final class InputCentre {
             },
             deliver: { sample in
                 DispatchQueue.main.async { MainActor.assumeIsolated { centre.value.deliver(sample) } }
+            },
+            deliverGesture: { event, time in
+                let e = Unchecked(event)
+                DispatchQueue.main.async { MainActor.assumeIsolated { centre.value.gestureEvent(e.value, time: time) } }
+            },
+            deliverMove: { sample in
+                MainActor.assumeIsolated { centre.value.deliver(.pointer(sample)) }
             }
         )
         guard let t = InputTap(shared: shared, counters: counters, callbacks: callbacks) else {
@@ -238,6 +288,12 @@ final class TapShared: @unchecked Sendable {
         /// Any subscribers at all; without them scroll and gesture events pass straight through
         /// without being decoded.
         var wantsSamples = false
+        /// Any subscriber that asked for pointer samples; without one, mouse events pass
+        /// straight through.
+        var wantsPointer = false
+        /// When the main thread last decoded a gesture event with a swallowed finger count
+        /// (seconds of uptime, as the tap stamped it): the scrolling around it is the swipe's.
+        var lastSwipeSample: TimeInterval = -.infinity
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: Snapshot())
@@ -252,7 +308,12 @@ final class TapShared: @unchecked Sendable {
 private final class InputTap: @unchecked Sendable {
     struct Callbacks {
         let fire: @Sendable (Binding) -> Void
+        /// Hops to the main queue itself.
         let deliver: @Sendable (InputSample) -> Void
+        /// A copy of a gesture event and when the tap saw it; hops to the main queue itself.
+        let deliverGesture: @Sendable (CGEvent, TimeInterval) -> Void
+        /// Called on the main queue by the move throttle.
+        let deliverMove: @Sendable (PointerSample) -> Void
     }
 
     /// NSEvent types with no CGEventType case. Spike 5: three-finger swipes arrive as type 29
@@ -260,8 +321,11 @@ private final class InputTap: @unchecked Sendable {
     static let gestureType: UInt32 = 29
 
     static let mask: CGEventMask = {
+        // Mouse moves and clicks are in the mask whether or not anyone wants them: the mask is
+        // fixed when the tap is created, and an unwanted one costs one lock read.
         let types: [UInt32] = [CGEventType.keyDown.rawValue, CGEventType.keyUp.rawValue,
-                               CGEventType.flagsChanged.rawValue, CGEventType.scrollWheel.rawValue, gestureType]
+                               CGEventType.flagsChanged.rawValue, CGEventType.scrollWheel.rawValue, gestureType,
+                               CGEventType.mouseMoved.rawValue, CGEventType.leftMouseDown.rawValue]
         return types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << CGEventMask($1)) }
     }()
 
@@ -272,17 +336,26 @@ private final class InputTap: @unchecked Sendable {
     private let shared: TapShared
     private let counters: TapCounters
     private let callbacks: Callbacks
+    private let moves: MoveThrottle
     private let ready = DispatchSemaphore(value: 0)
 
     /// Keycodes whose keyDown was swallowed and whose keyUp hasn't come yet. Tap thread only.
     /// Matching the keyUp by keycode rather than by modifiers matters: people let go of ctrl
     /// before the key, and a config reload can land between down and up.
     private var pressed: Set<UInt16> = []
+    /// The scrolling that comes with a swallowed swipe. Tap thread only.
+    private var swipeScroll = SwipeScrollFilter()
+
+    /// Sample times, in seconds of system uptime. Not `CGEvent.timestamp`, which is
+    /// documented as nanoseconds but reportedly in mach ticks on Apple silicon (41.7 ns each).
+    /// Samples are only compared with each other, so when the tap sees an event is close enough.
+    private static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     init?(shared: TapShared, counters: TapCounters, callbacks: Callbacks) {
         self.shared = shared
         self.counters = counters
         self.callbacks = callbacks
+        self.moves = MoveThrottle(deliver: callbacks.deliverMove)
         guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                            eventsOfInterest: Self.mask, callback: inputTapCallback,
                                            userInfo: Unmanaged.passUnretained(self).toOpaque()),
@@ -364,25 +437,44 @@ private final class InputTap: @unchecked Sendable {
         case .keyUp:
             let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
             swallow = pressed.remove(code) != nil
+        case .mouseMoved, .leftMouseDown:
+            // Never swallowed. Moves are throttled here, before the hop to the main queue, so a
+            // fast mouse can't flood it; clicks go at once, ahead of the app's reaction.
+            let snap = shared.snapshot
+            guard snap.wantsPointer else { break }
+            let loc = event.location
+            let sample = PointerSample(kind: type == .mouseMoved ? .moved : .leftDown,
+                                       time: Self.now(), x: Double(loc.x), y: Double(loc.y),
+                                       modifiers: KeyCombo.Modifiers(eventFlags: event.flags.rawValue))
+            if type == .mouseMoved {
+                moves.offer(sample)
+            } else {
+                callbacks.deliver(.pointer(sample))
+            }
         case .scrollWheel:
             let snap = shared.snapshot
             guard snap.wantsSamples else { break }
-            let sample = InputSample.scroll(scrollSample(event))
-            swallow = snap.swallow.swallows(sample)
+            let scroll = scrollSample(event)
+            let sample = InputSample.scroll(scroll)
+            swipeScroll.gesture(at: snap.lastSwipeSample, swiping: true)
+            // Both run: the filter has to see every phase to follow the gesture.
+            let fromSwipe = swipeScroll.swallows(scroll)
+            swallow = snap.swallow.swallows(sample) || fromSwipe
             callbacks.deliver(sample)
         default:
             guard type.rawValue == Self.gestureType else { break } // flagsChanged: always passes
             let snap = shared.snapshot
-            guard snap.wantsSamples, let sample = gestureSample(event) else { break }
-            swallow = snap.swallow.swallows(sample)
-            callbacks.deliver(sample)
+            // Passed through: apps only see these touches if they ask for them, and deciding
+            // would mean decoding here. The scrolling a swipe causes is what gets swallowed.
+            guard snap.wantsSamples, let copy = event.copy() else { break }
+            callbacks.deliverGesture(copy, Self.now())
         }
         return swallow ? nil : Unmanaged.passUnretained(event)
     }
 
     private func scrollSample(_ event: CGEvent) -> ScrollSample {
         ScrollSample(
-            time: Double(event.timestamp) / 1e9,
+            time: Self.now(),
             deltaX: event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2),
             deltaY: event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1),
             continuous: event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0,
@@ -391,16 +483,46 @@ private final class InputTap: @unchecked Sendable {
             modifiers: KeyCombo.Modifiers(eventFlags: event.flags.rawValue)
         )
     }
+}
 
-    /// The touches come from NSEvent, as in the spike; there is no CGEvent field for them.
-    private func gestureSample(_ event: CGEvent) -> InputSample? {
-        guard let ns = NSEvent(cgEvent: event), ns.type == .gesture else { return nil }
-        let touches = ns.touches(matching: .touching, in: nil).enumerated().map { i, t in
-            Touch(id: (t.identity as? NSObject)?.hash ?? i,
-                  x: Double(t.normalizedPosition.x), y: Double(t.normalizedPosition.y))
+/// Coalesces mouse moves to at most one delivery per frame (about 60 Hz). Each delivery
+/// carries the latest position, so the pointer's resting place is never lost, which hover
+/// focus depends on.
+private final class MoveThrottle: @unchecked Sendable {
+    static let intervalNs: UInt64 = 16_666_667
+
+    private struct State {
+        var latest: PointerSample?
+        var scheduled = false
+        var lastDeliveredNs: UInt64 = 0
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let deliver: @Sendable (PointerSample) -> Void
+
+    init(deliver: @escaping @Sendable (PointerSample) -> Void) { self.deliver = deliver }
+
+    /// Tap thread: one lock, and at most one dispatch per frame.
+    func offer(_ sample: PointerSample) {
+        let now = TapCounters.now()
+        let delay: UInt64? = state.withLock { s in
+            s.latest = sample
+            if s.scheduled { return nil }
+            s.scheduled = true
+            let due = s.lastDeliveredNs &+ Self.intervalNs
+            return due > now ? due - now : 0
         }
-        return .gesture(GestureSample(time: Double(event.timestamp) / 1e9, touches: touches,
-                                      modifiers: KeyCombo.Modifiers(eventFlags: event.flags.rawValue)))
+        guard let delay else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(delay))) { [self] in
+            let latest: PointerSample? = state.withLock { s in
+                let l = s.latest
+                s.latest = nil
+                s.scheduled = false
+                s.lastDeliveredNs = TapCounters.now()
+                return l
+            }
+            if let latest { deliver(latest) }
+        }
     }
 }
 

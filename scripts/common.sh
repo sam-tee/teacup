@@ -60,7 +60,7 @@ running_conflicts() {
 
 # Prints "PID NAME" for other window managers that would fight teacup's over every window.
 other_wms() {
-  pgrep -il -x 'paneru|aerospace|yabai' || true
+  pgrep -il -x 'paneru|aerospace|yabai|amethyst' || true
 }
 
 # The codesign identity: $TEACUP_SIGN_IDENTITY, else the first "Apple Development" one.

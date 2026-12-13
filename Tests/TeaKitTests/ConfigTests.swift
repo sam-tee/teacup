@@ -215,6 +215,29 @@ private let teaUtils = ConfigSchema(modules: [.utils], sections: utilsSections)
         #expect(r.problems[0].hasPrefix("line 2:"))
     }
 
+    /// `[[wm.rules]]`: each table gets its own path, so problems say which entry they're in.
+    @Test func arrayOfTables() throws {
+        struct Rule: Equatable, Sendable { var bundle: String?; var workspace: Int? }
+        let section = ConfigSection(name: "wm", module: .wm, defaults: "[wm]\n") { r in
+            r.tables("rules") { _, t in Rule(bundle: t.string("bundle"), workspace: t.int("workspace", in: 1...9)) } ?? []
+        }
+        let schema = ConfigSchema(modules: [.wm], sections: [section])
+        let r = schema.parse("""
+        [[wm.rules]]
+        bundle = "a"
+        workspace = 3
+
+        [[wm.rules]]
+        bundle = "b"
+        workspace = 12
+        typo = true
+        """)
+        #expect(try #require(r.config).section("wm", as: [Rule].self) == [Rule(bundle: "a", workspace: 3), Rule(bundle: "b")])
+        #expect(r.problems.sorted() == ["wm.rules[1].typo: unknown key", "wm.rules[1].workspace: must be between 1 and 9"])
+        #expect(schema.parse("[wm]\nrules = 3\n").problems == ["wm.rules: expected an array of tables ([[wm.rules]]), found integer"])
+        #expect(schema.parse("[wm]\nrules = [1]\n").problems == ["wm.rules[0]: expected a table, found integer"])
+    }
+
     @Test func staticOwnershipTable() {
         #expect(ModuleID.owning(section: "wm") == .wm)
         #expect(ModuleID.owning(section: "caps_lock") == .utils)

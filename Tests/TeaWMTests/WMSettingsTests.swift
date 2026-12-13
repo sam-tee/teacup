@@ -1,0 +1,239 @@
+import Foundation
+import TeaKit
+import TeaWM
+import TeaWMCore
+import Testing
+
+private let schema = ConfigSchema(modules: [.wm], sections: [WMSettings.section])
+
+private func parse(_ text: String) -> (WMSettings?, [String]) {
+    let r = schema.parse(text)
+    return (r.config?.section("wm", as: WMSettings.self), r.problems)
+}
+
+private func binding(_ s: WMSettings, _ combo: String, superModifiers: KeyCombo.Modifiers = KeyCombo.defaultSuper) -> WMBinding? {
+    guard case .success(let c) = KeyCombo.parse(combo, superModifiers: superModifiers) else { return nil }
+    return s.bindings.first { $0.combo.bindingKey == c.bindingKey }
+}
+
+@Suite struct WMSettingsTests {
+    @Test func defaultsReadBackClean() throws {
+        let (s, problems) = parse(schema.defaultTOML)
+        #expect(problems == [])
+        let settings = try #require(s)
+        #expect(settings.core == WMConfig())
+        #expect(settings.enabled)
+        #expect(settings.swipeFingers == 3)
+        #expect(settings.swipeDirection == .natural)
+        #expect(settings.bindings.count == Command.defaultBindings.count)
+    }
+
+    @Test func emptyFileIsTheDefaults() {
+        let (s, problems) = parse("")
+        #expect(problems == [])
+        #expect(s != nil)
+        #expect(s == parse(schema.defaultTOML).0)
+    }
+
+    /// The dev run's config is the user's real setup; it must stay valid.
+    @Test func devConfigIsValid() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "dev-config.toml")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        let (s, problems) = parse(text)
+        #expect(problems == [])
+        let settings = try #require(s)
+        #expect(settings.core.widthPresets == [0.5])
+        #expect(settings.core.newColumnWidth == .auto)
+        #expect(settings.core.mouseFollowsFocus == .lazy)
+        #expect(settings.core.rules.count == 5)
+        #expect(settings.core.rules[2] == WMRule(bundleID: "com.mitchellh.ghostty", workspace: 3))
+        #expect(settings.core.rules[3] == WMRule(bundleID: "com.t3tools.t3code", workspace: 4))
+        let ctrlCmd: KeyCombo.Modifiers = [.control, .command]
+        #expect(binding(settings, "ctrl-1", superModifiers: ctrlCmd)?.command == .workspace(1))
+        #expect(binding(settings, "ctrl-shift-9", superModifiers: ctrlCmd)?.command == .moveToWorkspace(9))
+        // The super defaults stay alongside.
+        #expect(binding(settings, "super-1", superModifiers: ctrlCmd)?.command == .workspace(1))
+        #expect(binding(settings, "super-h", superModifiers: ctrlCmd)?.command == .focus(.left))
+    }
+
+    @Test func everyKey() throws {
+        let (s, problems) = parse("""
+        [wm]
+        enabled = false
+        new_column_width = "1/3"
+        width_presets = ["0.25", "1/2"]
+        gaps = 8
+        outer_padding = 4
+        focus_follows_mouse = false
+        hover_delay = 0.2
+        mouse_follows_focus = "always"
+        follow_moved_window = false
+        parking_sliver = 2
+        close_activation_window = 0.5
+        picture_in_picture_rule = false
+
+        [wm.swipe]
+        fingers = 4
+        direction = "reversed"
+        skip_empty = false
+        wrap = true
+
+        [[wm.rules]]
+        bundle = "com.apple.finder"
+        title = "Info$"
+        subrole = "AXDialog"
+        layout = "float"
+        sticky = true
+        native_fullscreen = "ignore"
+        """)
+        #expect(problems == [])
+        let st = try #require(s)
+        let c = st.core
+        #expect(!st.enabled)
+        #expect(c.newColumnWidth == .fraction(1.0 / 3))
+        #expect(c.widthPresets == [0.25, 0.5])
+        #expect(c.gaps == 8 && c.outerPadding == 4)
+        #expect(!c.focusFollowsMouse && c.hoverDelay == 0.2)
+        #expect(c.mouseFollowsFocus == .always && !c.followMovedWindow)
+        #expect(c.parkingSliver == 2 && c.closeActivationWindow == 0.5 && !c.pictureInPictureRule)
+        #expect(st.swipeFingers == 4 && st.swipeDirection == .reversed)
+        #expect(!c.skipEmpty && c.wrap)
+        #expect(c.rules == [WMRule(bundleID: "com.apple.finder", titlePattern: "Info$", subrole: "AXDialog",
+                                   layout: .float, sticky: true, nativeFullscreen: .ignore)])
+    }
+
+    @Test func badValuesAreProblemsNamedByKey() {
+        let (_, problems) = parse("""
+        [wm]
+        new_column_width = "half"
+        width_presets = ["2/1"]
+        mouse_follows_focus = "sometimes"
+        colour = "red"
+
+        [wm.swipe]
+        direction = "sideways"
+
+        [[wm.rules]]
+        bundle = "x"
+        title = "(unclosed"
+        workspace = 12
+        layout = "stack"
+        typo = 1
+        """)
+        #expect(problems.contains { $0.hasPrefix("wm.new_column_width:") })
+        #expect(problems.contains { $0.hasPrefix("wm.width_presets:") })
+        #expect(problems.contains { $0.hasPrefix("wm.mouse_follows_focus:") })
+        #expect(problems.contains("wm.colour: unknown key"))
+        #expect(problems.contains { $0.hasPrefix("wm.swipe.direction:") })
+        #expect(problems.contains { $0.hasPrefix("wm.rules[0].title: invalid regular expression") })
+        #expect(problems.contains { $0.hasPrefix("wm.rules[0].workspace: expected a number from 1 to 9") })
+        #expect(problems.contains { $0.hasPrefix("wm.rules[0].layout:") })
+        #expect(problems.contains("wm.rules[0].typo: unknown key"))
+    }
+
+    @Test func bindingsReplaceDefaultsByKeys() throws {
+        let (s, problems) = parse("""
+        [keys]
+        super = "ctrl-cmd"
+
+        [wm.bindings]
+        ctrl-cmd-h = "swap left"
+        super-m = "none"
+        alt-1 = "workspace 1"
+        """)
+        #expect(problems == [])
+        let st = try #require(s)
+        let mods: KeyCombo.Modifiers = [.control, .command]
+        // Same keys as super-h, written out: it replaces the default.
+        let h = try #require(binding(st, "super-h", superModifiers: mods))
+        #expect(h.command == .swap(.left))
+        #expect(h.id == "wm.bindings.ctrl-cmd-h")
+        #expect(!h.isDefault)
+        #expect(binding(st, "super-m", superModifiers: mods) == nil)
+        #expect(binding(st, "alt-1", superModifiers: mods)?.command == .workspace(1))
+        #expect(st.bindings.count == Command.defaultBindings.count + 1 - 1)
+    }
+
+    @Test func badBindings() {
+        let (_, problems) = parse("""
+        [wm.bindings]
+        super-h = "focus sideways"
+        super-y = "centr"
+        hyper-x = "centre"
+        super-u = 3
+        """)
+        #expect(problems.contains { $0.hasPrefix("wm.bindings.super-h: focus: expected left, right, up or down") })
+        #expect(problems.contains { $0.hasPrefix("wm.bindings.super-y:") && $0.contains("did you mean \"centre\"") })
+        #expect(problems.contains { $0.hasPrefix("wm.bindings.hyper-x:") })
+        #expect(problems.contains { $0.hasPrefix("wm.bindings.super-u: expected a command string") })
+    }
+
+    /// A [keybinds] entry on a WM key is a clash `config check` finds, unless the WM is off.
+    @Test func clashesWithKeybinds() {
+        let clash = """
+        [keybinds]
+        super-h = "open -a Ghostty"
+        """
+        #expect(parse(clash).1.contains { $0.contains("already bound") })
+        #expect(parse(clash + "\n[wm]\nenabled = false\n").1 == [])
+        #expect(parse(clash + "\n[wm.bindings]\nsuper-h = \"none\"\n").1 == [])
+    }
+
+    @Test func onlyFocusAndSwapRepeat() throws {
+        let st = try #require(parse("").0)
+        #expect(binding(st, "super-h")?.repeats == true)
+        #expect(binding(st, "super-shift-l")?.repeats == true)
+        #expect(binding(st, "super-f")?.repeats == false)
+        #expect(binding(st, "super-1")?.repeats == false)
+    }
+}
+
+@Suite struct GestureMapperTests {
+    @Test func naturalSwipes() {
+        let m = GestureMapper()
+        #expect(m.command(for: .left) == .focus(.right))
+        #expect(m.command(for: .right) == .focus(.left))
+        #expect(m.command(for: .up) == .workspaceNext)
+        #expect(m.command(for: .down) == .workspacePrev)
+    }
+
+    @Test func reversedFlipsHorizontalOnly() {
+        let m = GestureMapper(direction: .reversed)
+        #expect(m.command(for: .left) == .focus(.left))
+        #expect(m.command(for: .right) == .focus(.right))
+        #expect(m.command(for: .up) == .workspaceNext)
+        #expect(m.command(for: .down) == .workspacePrev)
+    }
+
+    private let sup: KeyCombo.Modifiers = [.control, .command]
+
+    @Test func wheelNotchesStepOnceEach() {
+        var m = GestureMapper(superModifiers: sup)
+        #expect(m.scroll(ScrollSample(time: 1, deltaX: 0, deltaY: -10, continuous: false, modifiers: sup)) == .workspaceNext)
+        #expect(m.scroll(ScrollSample(time: 1.01, deltaX: 0, deltaY: 10, continuous: false, modifiers: sup)) == .workspacePrev)
+        #expect(m.scroll(ScrollSample(time: 1.02, deltaX: -10, deltaY: 0, continuous: false, modifiers: sup)) == .focus(.right))
+        #expect(m.scroll(ScrollSample(time: 1.03, deltaX: 10, deltaY: 0, continuous: false, modifiers: sup)) == .focus(.left))
+        // Without super, nothing.
+        #expect(m.scroll(ScrollSample(time: 1.04, deltaX: 0, deltaY: -10, continuous: false)) == nil)
+    }
+
+    @Test func oneTrackpadGestureIsOneStep() {
+        var m = GestureMapper(superModifiers: sup)
+        var out: [Command] = []
+        func feed(_ dx: Double, _ phase: ScrollSample.Phase, _ t: Double, momentum: ScrollSample.Momentum = .none) {
+            if let c = m.scroll(ScrollSample(time: t, deltaX: dx, deltaY: 0, continuous: true, phase: phase,
+                                             momentum: momentum, modifiers: sup)) { out.append(c) }
+        }
+        feed(-5, .began, 0)
+        for i in 1 ... 20 { feed(-8, .changed, Double(i) * 0.01) }
+        feed(0, .ended, 0.3)
+        for i in 1 ... 10 { feed(-20, .none, 0.3 + Double(i) * 0.01, momentum: .continue) }
+        #expect(out == [.focus(.right)])
+        // The next gesture steps again.
+        feed(5, .began, 1)
+        for i in 1 ... 10 { feed(8, .changed, 1 + Double(i) * 0.01) }
+        feed(0, .ended, 1.2)
+        #expect(out == [.focus(.right), .focus(.left)])
+    }
+}

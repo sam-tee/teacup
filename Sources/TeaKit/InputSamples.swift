@@ -21,7 +21,7 @@ public struct Touch: Equatable, Sendable {
 /// A trackpad gesture event (NSEvent type 29). Three-finger samples carry no phase (spike 5),
 /// so recognisers work from the touches and their timing alone.
 public struct GestureSample: Equatable, Sendable {
-    /// Seconds, monotonic (the event's timestamp).
+    /// Seconds of system uptime, when the tap saw the event.
     public var time: TimeInterval
     public var touches: [Touch]
     public var modifiers: KeyCombo.Modifiers
@@ -69,9 +69,40 @@ public struct ScrollSample: Equatable, Sendable {
     }
 }
 
+/// The mouse pointer, for focus follows mouse and click-to-focus. Always passed through:
+/// other apps must see every move and click.
+public struct PointerSample: Equatable, Sendable {
+    public enum Kind: Sendable {
+        /// The pointer moved with no button held. Delivered at most about 60 times a second,
+        /// always ending with the latest position.
+        case moved
+        /// The left button went down. Delivered as soon as it happens, before the app under the
+        /// pointer can react to it (and so before any focus change it causes).
+        case leftDown
+    }
+
+    public var kind: Kind
+    /// Seconds of system uptime, when the tap saw the event.
+    public var time: TimeInterval
+    /// Global display coordinates: origin at the top left of the primary display, y down.
+    public var x: Double
+    public var y: Double
+    public var modifiers: KeyCombo.Modifiers
+
+    public init(kind: Kind, time: TimeInterval, x: Double, y: Double, modifiers: KeyCombo.Modifiers = []) {
+        self.kind = kind
+        self.time = time
+        self.x = x
+        self.y = y
+        self.modifiers = modifiers
+    }
+}
+
 public enum InputSample: Equatable, Sendable {
     case gesture(GestureSample)
     case scroll(ScrollSample)
+    /// Only for subscribers that asked for pointer samples.
+    case pointer(PointerSample)
 }
 
 /// What a subscriber wants kept from other apps. Declared up front, because the tap has to
@@ -93,6 +124,8 @@ public struct SwallowRule: Equatable, Sendable {
         switch sample {
         case .gesture(let g): gestureFingers.contains(g.fingers)
         case .scroll(let s): scrollModifiers.contains(s.modifiers)
+        // Never: hover and click-to-focus only watch the pointer.
+        case .pointer: false
         }
     }
 
@@ -109,10 +142,13 @@ public enum SwipeDirection: String, Sendable, CaseIterable {
 /// Turns timestamped gesture samples into discrete swipes: one direction per swipe, the
 /// moment the fingers have travelled far enough (design 4.2: one column per swipe).
 ///
-/// Three-finger samples have no phase (spike 5), so:
+/// Three-finger samples have no phase (spike 5), and they don't come alone: once macOS
+/// turns the swipe into scrolling, gesture events with no touches (carrying the scroll's
+/// phase) arrive between them, and a finger can briefly drop out (3, 2, 2, 3). So samples
+/// with another finger count are skipped, not taken as the end of the swipe, and:
 ///  * a swipe **begins** on the first sample with exactly `fingers` touches;
-///  * it **ends** when the finger count changes, or when no sample arrives for `idleTimeout`
-///    (the next sample then starts a new swipe);
+///  * it **ends** when no such sample has arrived for `idleTimeout` (the next one then
+///    starts a new swipe);
 ///  * it **fires** once, when the average finger travel along one axis reaches `threshold`
 ///    (in trackpad widths or heights), in the direction of the larger axis.
 ///
@@ -131,7 +167,7 @@ public struct SwipeRecogniser: Sendable {
     public private(set) var travel: (x: Double, y: Double) = (0, 0)
 
     /// Defaults from spike 5: a clear swipe covers 0.15–0.3 of the trackpad within 150 ms,
-    /// while jitter stays well under 0.1.
+    /// while jitter stays well under 0.1. Samples come every 4–16 ms during a swipe.
     public init(fingers: Int = 3, threshold: Double = 0.12, idleTimeout: TimeInterval = 0.15) {
         self.fingers = fingers
         self.threshold = threshold
@@ -149,11 +185,8 @@ public struct SwipeRecogniser: Sendable {
 
     /// Feeds one sample; returns a direction on the sample that completes a swipe.
     public mutating func feed(_ sample: GestureSample) -> SwipeDirection? {
+        guard sample.fingers == fingers else { return nil }
         defer { lastTime = sample.time }
-        guard sample.fingers == fingers else {
-            reset()
-            return nil
-        }
         let positions = Dictionary(sample.touches.map { ($0.id, (x: $0.x, y: $0.y)) }, uniquingKeysWith: { a, _ in a })
         if !tracking || sample.time - lastTime > idleTimeout {
             reset()
@@ -179,5 +212,70 @@ public struct SwipeRecogniser: Sendable {
             return travel.x < 0 ? .left : .right
         }
         return travel.y < 0 ? .down : .up
+    }
+}
+
+/// Counts of what gesture events decoded to, for `status`.
+public struct GestureStats: Equatable, Sendable {
+    public var events: UInt64 = 0
+    /// Not an NSEvent gesture at all.
+    public var undecoded: UInt64 = 0
+    /// By finger count; 5 means five or more.
+    public var byFingers: [UInt64] = Array(repeating: 0, count: 6)
+    /// Samples with the swiping finger count.
+    public var swipeFingerSamples: UInt64 = 0
+
+    public init() {}
+
+    public mutating func count(fingers: Int) {
+        byFingers[min(max(fingers, 0), 5)] &+= 1
+    }
+
+    /// "812 events: 0 fingers 400, 2 fingers 102, 3 fingers 310"
+    public var summary: String {
+        var parts = byFingers.enumerated().filter { $0.element > 0 }.map { "\($0.offset)\($0.offset == 5 ? "+" : "") fingers \($0.element)" }
+        if undecoded > 0 { parts.append("undecoded \(undecoded)") }
+        return "\(events) events" + (parts.isEmpty ? "" : ": " + parts.joined(separator: ", "))
+    }
+}
+
+/// Keeps the scrolling a swipe causes away from the app under the pointer (design 4.2).
+/// With the system's three-finger swipes off, macOS turns a three-finger swipe into ordinary
+/// scroll events as well (spike 5 output: `scroll phase=began` 13 ms after the fingers start
+/// moving), so the page under the pointer would scroll along with the swipe.
+///
+/// A scroll gesture is the swipe's when it **begins** (`began` or `mayBegin`) within
+/// `window` of a gesture sample with a swallowed finger count; that decision holds for its
+/// `changed` and `ended` events and for the momentum after it. Two-finger scrolling never
+/// has such a sample nearby, so it passes.
+public struct SwipeScrollFilter: Sendable {
+    public var window: TimeInterval
+    private var lastSwipeSample: TimeInterval = -.infinity
+    private var swallowing = false
+
+    public init(window: TimeInterval = 0.1) {
+        self.window = window
+    }
+
+    /// Notes a gesture sample; `swiping` is whether its finger count is a swallowed one.
+    public mutating func gesture(at time: TimeInterval, swiping: Bool) {
+        if swiping { lastSwipeSample = max(lastSwipeSample, time) }
+    }
+
+    /// Whether to swallow this scroll event.
+    public mutating func swallows(_ s: ScrollSample) -> Bool {
+        let near = s.time - lastSwipeSample <= window
+        if s.momentum != .none { return swallowing }
+        switch s.phase {
+        case .began, .mayBegin:
+            swallowing = near
+        case .none:
+            // A wheel, or a trackpad scroll the system sent without phases.
+            return near
+        case .changed, .ended, .cancelled:
+            // A gesture that began before the third finger landed turns into the swipe's.
+            if near { swallowing = true }
+        }
+        return swallowing
     }
 }

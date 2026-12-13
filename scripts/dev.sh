@@ -115,7 +115,7 @@ $display (dev build)
   config:   $config (passed as --config; reloads on save)
   scratch:  $scratch (gitignored)
   CLI:      XDG_STATE_HOME=$scratch nix run .#$cli -- status
-  logs:     log stream --level debug --predicate 'subsystem == "$bundle_id"'
+  logs:     /usr/bin/log stream --level debug --predicate 'subsystem == "$bundle_id"'
   keybinds: [keybinds] commands run with XDG_STATE_HOME=$scratch; their output is in the log
   output:   $out
 Accessibility is granted to "$display" separately from the installed $name.app.

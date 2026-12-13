@@ -38,6 +38,7 @@ struct StatusReport: Codable {
         var lastEventSecondsAgo: UInt64?
         var bindings: Int
         var subscribers: Int
+        var gestures: String?
     }
 
     struct BindingInfo: Codable {
@@ -101,8 +102,9 @@ struct StatusReport: Codable {
                 : String(format: "%.1f ms", Double(input.slowestCallbackMicroseconds) / 1000)
             row("  callback", "slowest \(slow)" + (input.lastEventSecondsAgo.map { ", last event \(Self.ago($0)) ago" } ?? ""))
         }
+        if let g = input.gestures { row("  gestures", g) }
         row("  bindings", "\(input.bindings)")
-        row("  subscribers", "\(input.subscribers) (gestures and scrolling)")
+        row("  subscribers", "\(input.subscribers) (gestures, scrolling and pointer)")
         if !bindings.isEmpty {
             let width = bindings.map(\.combo.count).max() ?? 0
             for b in bindings {

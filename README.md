@@ -5,7 +5,7 @@ A macOS menubar app made of two independent feature sets:
 - **tea-wm:** a scrolling tiling window manager, with niri-style columns on a horizontal strip and fixed numbered workspaces.
 - **utilities:** the tools from mac-utils: clipboard history, Caps Lock tap-hold, reverse mouse scroll, colour picker, sleep suspend and keyboard cleaner.
 
-**Status:** roadmap step 2, TeaKit. The apps build, install signed, read a live-reloading config, run `[keybinds]` shell commands from a shared event tap, and answer `status`, `reload` and `config check`. Neither module does anything yet. See [docs/design.md](docs/design.md) for what it will be and [docs/roadmap.md](docs/roadmap.md) for the order it's built in.
+**Status:** roadmap step 3. The window manager works on one monitor and is being hand-tested ([docs/testing.md](docs/testing.md)). The utilities module is still a stub. See [docs/design.md](docs/design.md) for what it will be and [docs/roadmap.md](docs/roadmap.md) for the order it's built in.
 
 ## The three apps
 
@@ -61,7 +61,11 @@ services.teacup = {
   settings = {                   # written to ~/.config/teacup/config.toml
     keys.super = "ctrl-cmd";     # default "ctrl-alt-cmd"
     keybinds.super-enter = "open -a Ghostty";
-    # wm = { ... };              # module sections: free-form until the modules exist
+    wm = {
+      width_presets = ["1/2"];
+      bindings.ctrl-1 = "workspace 1";
+      rules = [{ bundle = "com.mitchellh.ghostty"; layout = "tile"; workspace = 3; }];
+    };
   };
 };
 ```
@@ -69,7 +73,7 @@ services.teacup = {
 - **Which apps:** both modules on gives `Teacup.app`, and `split = true` gives the two separate apps. With one module off, you get that module's app.
 - **Install:** activation runs the signed install for each chosen app, as `user`, in their login session. Apps no longer chosen are quit first.
 - **CLI:** only the CLIs go on `PATH`.
-- **Settings:** TeaKit's own keys are typed options with the app's defaults: `keys.super` (a string) and `keybinds` (attrs of strings). The modules' sections (`wm`, `clipboard`, `caps_lock` and so on) are free-form attrs until those modules are built.
+- **Settings:** typed options with the app's defaults for TeaKit's keys (`keys.super`, and `keybinds` as attrs of strings) and for the window manager: `wm.*`, `wm.swipe.*`, `wm.bindings` (attrs of command strings) and `wm.rules` (a list of submodules whose unset fields are left out of the TOML). The utilities' sections (`clipboard`, `caps_lock` and so on) are free-form attrs until that module is built.
 - **Checked at build time:** the generated TOML is run through `<cli> config check` for each chosen app, so a bad combo, an unknown key or two bindings on the same keys fails `darwin-rebuild` rather than showing up later as a problem in the running app. `services.teacup.configFile` is the checked file.
 - **Reloading:** the config is a symlink into the store. Each rebuild swaps the link and the running apps reload it.
 
@@ -95,7 +99,7 @@ super-shift-b = 'open -na "Helium" --args --new-window'
 
 ### `[keybinds]`
 
-Each entry runs its command with `/bin/sh -c`, not waited for, in your home directory. It gets the app's environment, plus the usual nix and Homebrew directories on `PATH`, since apps started by launchd get a bare one. Its output, stdout and stderr, goes to the log under the `keybinds` category: `log stream --predicate 'category == "keybinds"'`. Holding the keys down runs it once. Keybinds live in TeaKit, so all three apps run them; clicking one in the menu's *Keybinds* submenu runs it too.
+Each entry runs its command with `/bin/sh -c`, not waited for, in your home directory. It gets the app's environment, plus the usual nix and Homebrew directories on `PATH`, since apps started by launchd get a bare one. Its output, stdout and stderr, goes to the log under the `keybinds` category: `/usr/bin/log stream --predicate 'category == "keybinds"'`. Holding the keys down runs it once. Keybinds live in TeaKit, so all three apps run them; clicking one in the menu's *Keybinds* submenu runs it too.
 
 ## Input
 
@@ -105,7 +109,97 @@ Each app has one session-level event tap, on its own thread, for key bindings, t
 - **Matching** looks up the keycode and the ctrl, alt, shift and cmd flags. Caps lock, fn and numeric-pad flags are ignored, so arrow keys and caps lock don't stop a binding matching.
 - **Actions** run on the main thread, never in the tap's callback.
 - **Self-healing:** when macOS disables the tap (for a timeout or user input), it's re-enabled at once. A check every 15 s, and after wake, catches a tap that died silently. `status` shows the counters: events, swallowed, re-enables.
-- **Gestures and scrolling** are handed to modules as plain samples (finger count, touch positions, scroll deltas and phases, modifiers). A module says up front which ones other apps shouldn't see. TeaKit also has a swipe recogniser for three-finger swipes; the window manager will use it in step 3.
+- **Gestures and scrolling** are handed to modules as plain samples (finger count, touch positions, scroll deltas and phases, modifiers). A module says up front which ones other apps shouldn't see. TeaKit also has a swipe recogniser for three-finger swipes, which the window manager uses.
+- **Pointer:** a module can also ask for mouse moves and left mouse-downs. They always pass through. Moves are throttled on the tap's thread to about 60 a second, always ending with the latest position. Clicks are delivered at once, in order with everything else, so a click reaches the window manager before the focus change it causes.
+
+## Window manager
+
+A scrolling tiling window manager in the style of niri. Each of nine fixed workspaces is a horizontal strip of columns; a column usually holds one window. The pure layout model is `TeaWMCore` ([docs/wm-core.md](docs/wm-core.md)); `TeaWM` drives real windows through Accessibility.
+
+- **Workspaces** are fake: everything stays in one macOS Space. Windows of hidden workspaces are parked in the bottom-right corner with 1 pt showing, and columns scrolled out of view sit at the left or right edge as a 1 pt sliver. Switching is instant.
+- **Hybrid widths** (`new_column_width = "auto"`): one column is full width, two are half each, later ones open at half. Widths you set yourself are never changed.
+- **New windows** open right of the focused column and take focus. Dialogs, sheets, panels and fixed-size windows float. Picture-in-picture floats on every workspace.
+- **Native fullscreen** (video in Helium, the green button) keeps the window's column as an empty slot. Focusing the slot or switching to its workspace brings the fullscreen Space back, and the menu lists fullscreen windows so they're never lost.
+- **Native tabs** (Finder) are one column. Switching tabs keeps it, and a tab dragged out gets its own column.
+- **Minimised and hidden** windows leave the strip and come back where they were.
+- **Quitting, or turning the WM off,** moves every window back on screen. The layout is saved to `$XDG_STATE_HOME/<cli>/wm-layout.json` (about a second after each change) and restored at the next start, matched by window ID and process ID.
+- **Focus changes from outside** (⌘-Tab, the Dock, `open -a`) switch to the window's workspace. After you close a window, focus stays on the current workspace even when macOS activates an app elsewhere.
+
+### Keys and gestures
+
+The default bindings, all on `super` (design 4.1):
+
+| Key | Action |
+| --- | --- |
+| `super-h/j/k/l` | Focus left, down, up, right (down and up within a stacked column) |
+| `super-shift-h/j/k/l` | Move the column left or right, or the window down or up in its column |
+| `super-m` | Centre the column |
+| `super-r` | Cycle the width presets |
+| `super-f` / `super-shift-f` | Full width / fill the screen, on or off |
+| `super-v` | Floating on or off |
+| `super-period` / `super-comma` | Pull the next column's window into this column / pop it out |
+| `super-backtick` | Previous workspace |
+| `super-1…9` / `super-shift-1…9` | Switch to a workspace / move the window there and follow |
+
+- **Swipes:** three fingers left or right move focus one column per swipe. The direction is Paneru's natural one: fingers left focus the column to the **right**. `[wm.swipe] direction = "reversed"` flips left and right. Three fingers up and down go to the next and previous workspace, skipping empty ones and stopping at the ends. The swipe's gesture events are swallowed, so the app under the pointer doesn't see them.
+- **`super` + scroll:** sideways moves focus, up and down switch workspace, one step per wheel notch or per trackpad scroll gesture. Scrolls without `super` pass through.
+- **Focus follows mouse:** resting the pointer on a fully visible window for `hover_delay` (0.12 s) focuses it. Slivers, partly visible columns and parked windows are ignored, and so is any window covered by something else there: a menu, the revealed menu bar, the Dock, Spotlight, a notification.
+- **Mouse follows focus** (`lazy`): focusing by key, swipe or from outside moves the pointer to the window's centre, unless it's already inside. A warp never sets off hover focus.
+- **Clicking** a partly visible column focuses it and scrolls it into view.
+
+### Config
+
+```toml
+[wm]
+enabled = true
+new_column_width = "auto"      # or "1/2", "1/3", ...
+width_presets = ["1/2"]
+gaps = 0
+outer_padding = 0
+focus_follows_mouse = true
+hover_delay = 0.12
+mouse_follows_focus = "lazy"   # "off" | "lazy" | "always"
+follow_moved_window = true
+picture_in_picture_rule = true
+
+[wm.swipe]
+fingers = 3
+direction = "natural"          # or "reversed"
+skip_empty = true
+wrap = false
+
+[wm.bindings]                  # commands as for `wm …`; "none" removes a default
+ctrl-1 = "workspace 1"
+ctrl-shift-1 = "move-to-workspace 1"
+
+[[wm.rules]]                   # in order; later rules win field by field
+bundle = "com.mitchellh.ghostty"
+title = "regex"                # optional, searched anywhere in the title
+layout = "tile"                # or "float"
+workspace = 3                  # home workspace, once per window
+# subrole = "AXDialog"         # unset: standard windows only
+# sticky = true                # on every workspace
+# native_fullscreen = "ignore" # or "placeholder" (the default)
+```
+
+- **Bindings** replace the default on the same keys, compared by what the keyboard sends, so `ctrl-cmd-h` replaces `super-h` when `super` is ⌃⌘.
+- **Rules** run once, when a window first appears. A home workspace never drags a window back after you move it, even across restarts. A window whose app already has one on the current workspace stays there.
+- **`config check`** validates every key, combo, command string and regular expression. `teacup config default` prints all of them with comments.
+- **Live reload:** changes apply at once. Existing column widths are kept.
+
+### macOS settings
+
+`status`, the menu and a start-up notification warn about each of these. The checks run at start and after wake.
+
+- **"Displays have separate Spaces"** must be **on** (System Settings › Desktop & Dock, the macOS default). Changing it needs a log-out.
+- **Edge-drag tiling** should be **off** (Desktop & Dock › "Drag windows to screen edges to tile"), or macOS tiles windows teacup is placing. dendrix sets `EnableTilingByEdgeDrag = false`.
+- **Three-finger swipes** should be **off** in both trackpad domains (Trackpad › More Gestures), or macOS's swipes fire as well as teacup's. dendrix sets the four `TrackpadThreeFinger*SwipeGesture` keys to 0.
+- **Another window manager** (Paneru, AeroSpace, yabai, Amethyst): teacup's WM doesn't start while one runs, but the app keeps running. It looks again after wake, when an app quits, and when you use the menu's switch.
+- **Menu bar and Dock:** with both hidden, windows use the full screen height. Showing either re-tiles into the visible frame.
+
+### Menu
+
+The WM's section shows the current workspace and focused window, lists windows in native fullscreen (click to bring one back), and has *Rescue All Windows* and a *Window Manager On* switch. The switch lasts until the app quits and writes nothing; `[wm] enabled` is what persists. The menubar icon shows the current workspace number.
 
 ## Warnings and notifications
 
@@ -113,11 +207,12 @@ Problems with the config, and warnings such as missing Accessibility, are shown 
 
 ## Permissions
 
-Each app needs **Accessibility** (System Settings › Privacy & Security › Accessibility). The window manager uses it to move windows; the utilities use it for event taps.
+Each app needs **Accessibility** (System Settings › Privacy & Security › Accessibility). The window manager uses it to read and move windows and for its event tap; the utilities use it for event taps.
 
 - **Separate grants:** each app gets its own grant, and so does each dev build.
 - **Checking:** `status` reports whether it's granted, and the menu offers *Grant Accessibility…* until it is.
-- **Never prompted for:** without it, the app doesn't ask. Its key bindings are off, `status` and the menu say so, and it checks every 3 s. Once you grant it, the event tap is installed, with no restart needed.
+- **Never prompted for:** without it, the app doesn't ask. Its key bindings are off, `status` and the menu say so, and it checks every 3 s. Once you grant it, the event tap is installed and the window manager starts, with no restart needed.
+- **Nothing else:** no Screen Recording (window titles come from Accessibility), and SIP stays on.
 
 ## CLI
 
@@ -131,14 +226,31 @@ teacup config default         # the defaults as TOML
 teacup help
 ```
 
-`tea-wm` and `tea-utils` accept the same commands. Modules add their own (`wm …`, `clip …`; stubs for now). A command for a module the app doesn't contain fails and names the app that has it: `tea-utils wm` says to use `teacup` or `tea-wm`.
+`tea-wm` and `tea-utils` accept the same commands. Modules add their own (`wm …` below; `clip …` is a stub for now). A command for a module the app doesn't contain fails and names the app that has it: `tea-utils wm` says to use `teacup` or `tea-wm`.
+
+### `wm`
+
+```sh
+teacup wm focus left           # every action, as in [wm.bindings]
+teacup wm workspace 3
+teacup wm move-to-workspace 4
+teacup wm toggle-float
+teacup wm windows [--json]     # managed windows: workspace, layout, column, flags, target frame
+teacup wm workspaces [--json]  # each workspace's columns, floating and minimised windows
+teacup wm state --json         # everything, including the saved layout
+teacup wm rescue               # every window on screen; keeps running
+teacup wm reapply              # send every window its frame again
+teacup wm help                 # every command
+```
+
+Commands fail with a clear message when the app isn't running or the WM is off, and say why it's off (config, menu, another WM, Accessibility). A mistyped command suggests the nearest one.
 
 - **`config` needs no running app:** it runs in the CLI. nix uses `config check` at build time. Each CLI checks the sections of the modules its app contains.
 
 - **One binary:** each app is a single binary. Launched as the app, it runs the menubar app. Called by its CLI name, or with any arguments, it's a thin client that sends argv to the running app over a Unix socket.
 - **Socket:** `$XDG_STATE_HOME/<cli>/ctl.sock` (default `~/.local/state/<cli>/ctl.sock`). Relative `XDG_*` values are ignored, as the spec says.
 - **`--config FILE`:** goes before the command, for the app and for `config check` and `config path`.
-- **Logs:** `log stream --predicate 'subsystem == "party.samtee.TeaWM"'`. The subsystem is the bundle ID, so dev builds log under `….dev`. Categories: `config`, `input`, `ipc`, `keybinds` and `teakit`.
+- **Logs:** `/usr/bin/log stream --predicate 'subsystem == "party.samtee.TeaWM"'`. The subsystem is the bundle ID, so dev builds log under `….dev`. Categories: `config`, `input`, `ipc`, `keybinds`, `teakit`, `wm` and `ax`.
 
 ## Development
 
@@ -162,8 +274,11 @@ nix run .#dev-utils                            # ... of TeaUtils.app
   - its socket and state live in the checkout's gitignored `.cache/`;
   - reach it with `XDG_STATE_HOME=$PWD/.cache nix run .#tea-wm -- status` from the repo root;
   - `dev-config.toml` sets `super = "ctrl-cmd"` and two test keybinds that mac-utils doesn't use: `super-shift-f12` appends the date to `.cache/keybind-fired` (keybinds get the app's `XDG_STATE_HOME`), and `super-shift-f11` writes to the log.
+  - Its `[wm]` sections are your real setup: presets `["1/2"]`, ctrl-1…9 and ctrl-shift-1…9, and the five home rules. A test checks it stays valid.
+  - The saved layout is `.cache/tea-wm/wm-layout.json`.
+- **Hand-testing:** [docs/testing.md](docs/testing.md) is the checklist for changes to the macOS layer.
 - **Refuses to start:**
-  - if Paneru, AeroSpace or yabai is running and the app includes the window manager (`dev`, `dev-wm`);
+  - if Paneru, AeroSpace, yabai or Amethyst is running and the app includes the window manager (`dev`, `dev-wm`);
   - if another teacup app, installed or dev, provides one of its modules.
 
   Running it again replaces the earlier dev instance of the same app.
@@ -171,9 +286,15 @@ nix run .#dev-utils                            # ... of TeaUtils.app
 ### Layout
 
 - `Sources/TeaKit`: the shared foundation. It has the app shell, menubar, control socket, CLI, module protocol, config, key combos, the input centre, keybinds, warnings and the no-double-running check. The parts that are pure logic (TOML, config validation, key combos, the binding table, the swipe recogniser) import only Foundation and are unit-tested.
-- `Sources/TeaWMCore`: the pure layout model. It has no AppKit or Accessibility, and is unit-tested.
-- `Sources/TeaWM`, `Sources/TeaUtils`: the two feature modules, stubs for now.
+- `Sources/TeaWMCore`: the pure layout model. It has no AppKit or Accessibility, and is unit-tested. Its contract with the adapter is [docs/wm-core.md](docs/wm-core.md).
+- `Sources/TeaWM`: the window manager's macOS layer.
+  - `AX/`: one worker thread per app (`AppWorker`), with its own run loop, `AXObserver` and a 0.25 s messaging timeout, so a hung app stalls only itself. It coalesces frame requests, writes size, position, size with `AXEnhancedUserInterface` off, and reads frames back.
+  - `Private/`: the one private API, `_AXUIElementGetWindow`.
+  - `WMHost`: owns the core on the main actor, turns AX events into inputs and applies the effects.
+  - `WMModule`, `WMSettings`, `Gestures`, `SystemChecks`: the module, the `[wm]` config section, swipe and scroll directions, and the warnings.
+- `Sources/TeaUtils`: the utilities, a stub for now.
 - `Sources/Teacup`, `Sources/TeaWMApp`, `Sources/TeaUtilsApp`: the three executables. Each only lists its modules.
+- `Tests/`: `TeaKitTests`, `TeaWMCoreTests`, and `TeaWMTests` for the adapter's pure parts (the config section, bindings, gesture directions).
 - `spikes/`: throwaway test programs for roadmap step 1. See [docs/spikes.md](docs/spikes.md).
 
 ### Module boundaries

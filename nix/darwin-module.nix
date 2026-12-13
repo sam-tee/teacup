@@ -53,13 +53,161 @@
       ln -s ${a.package}/Applications/${a.name}.app/Contents/MacOS/${a.name} $out/bin/${a.cli}
     '';
 
+  # `[[wm.rules]]` entries (design 3.6). Every condition set must match; later rules override
+  # earlier ones field by field.
+  ruleType = types.submodule {
+    options = let
+      opt = type: description:
+        mkOption {
+          type = types.nullOr type;
+          default = null;
+          inherit description;
+        };
+    in {
+      bundle = opt types.str "Exact bundle ID, e.g. `com.mitchellh.ghostty`.";
+      title = opt types.str "Regular expression searched for anywhere in the window title.";
+      subrole = opt types.str "AX subrole, e.g. `AXDialog`. Unset matches standard windows only; naming one is the only way to manage a non-standard window.";
+      layout = opt (types.enum ["tile" "float"]) "Tile or float the window, overriding the automatic choice.";
+      sticky = opt types.bool "Show the window on every workspace (it floats).";
+      workspace = opt (types.ints.between 1 9) "Home workspace, applied once per window.";
+      native_fullscreen = opt (types.enum ["placeholder" "ignore"]) "Keep an empty column while the window is in native fullscreen, or let it leave the strip.";
+    };
+  };
+
+  wmType = types.submodule {
+    options = {
+      enabled = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Manage windows. Off, the app runs without touching them.";
+      };
+      new_column_width = mkOption {
+        type = types.str;
+        default = "auto";
+        example = "1/2";
+        description = ''
+          `"auto"`: one column is full width, two are half each, later ones open at half. A
+          fraction (`"1/2"`, `"0.5"`) gives every new column that width and resizes nothing.
+        '';
+      };
+      width_presets = mkOption {
+        type = types.listOf types.str;
+        default = ["1/3" "1/2" "2/3"];
+        example = ["1/2"];
+        description = "Widths `super-r` steps through, as fractions of the screen.";
+      };
+      gaps = mkOption {
+        type = types.number;
+        default = 0;
+        description = "Points between columns and between stacked windows.";
+      };
+      outer_padding = mkOption {
+        type = types.number;
+        default = 0;
+        description = "Points around the strip.";
+      };
+      focus_follows_mouse = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Focus the window under the pointer once it has rested there for `hover_delay`.";
+      };
+      hover_delay = mkOption {
+        type = types.number;
+        default = 0.12;
+        description = "Seconds the pointer rests over a window before hover focuses it.";
+      };
+      mouse_follows_focus = mkOption {
+        type = types.enum ["off" "lazy" "always"];
+        default = "lazy";
+        description = "Move the pointer to a window focused by key or swipe: never, only if it's outside, or always.";
+      };
+      follow_moved_window = mkOption {
+        type = types.bool;
+        default = true;
+        description = "`move-to-workspace` takes you along.";
+      };
+      picture_in_picture_rule = mkOption {
+        type = types.bool;
+        default = true;
+        description = "The built-in rule that floats picture-in-picture windows on every workspace.";
+      };
+      parking_sliver = mkOption {
+        type = types.nullOr types.number;
+        default = null;
+        description = "Points of a parked or off-screen window left on screen (app default 1; macOS needs at least 1).";
+      };
+      close_activation_window = mkOption {
+        type = types.nullOr types.number;
+        default = null;
+        description = "Seconds after a window closes in which an app activation counts as macOS's doing (app default 0.3).";
+      };
+      swipe = {
+        fingers = mkOption {
+          type = types.ints.between 3 5;
+          default = 3;
+          description = "Fingers for the workspace and focus swipes.";
+        };
+        direction = mkOption {
+          type = types.enum ["natural" "reversed"];
+          default = "natural";
+          description = "`natural`: fingers moving left focus the column to the right. `reversed` flips left and right.";
+        };
+        skip_empty = mkOption {
+          type = types.bool;
+          default = true;
+          description = "`workspace-next` and `workspace-prev` skip empty workspaces.";
+        };
+        wrap = mkOption {
+          type = types.bool;
+          default = false;
+          description = "`workspace-next` after 9 goes to 1, and back.";
+        };
+      };
+      bindings = mkOption {
+        type = types.attrsOf types.str;
+        default = {};
+        example = {
+          ctrl-1 = "workspace 1";
+          ctrl-shift-1 = "move-to-workspace 1";
+          super-m = "none";
+        };
+        description = ''
+          Key combos and WM commands (`focus left`, `workspace 3`, `toggle-float`…; see
+          `tea-wm wm help`). An entry replaces the default binding on the same keys, and
+          `"none"` removes one.
+        '';
+      };
+      rules = mkOption {
+        type = types.listOf ruleType;
+        default = [];
+        example = literalExpression ''
+          [
+            { bundle = "com.mitchellh.ghostty"; layout = "tile"; workspace = 3; }
+            { bundle = "com.github.Electron"; title = "^T3 Code( \\(Beta\\))?$"; workspace = 4; }
+          ]
+        '';
+        description = "Window rules, applied in order when a window first appears.";
+      };
+    };
+  };
+
   # Fails the rebuild on anything the app would report as a problem (a bad combo, an unknown
   # key, two bindings on the same keys), as mac-utils' module does. Each chosen app checks
   # it, since each reads the sections of the modules it contains. The CLI needs no running
   # app for this.
+  # Optional settings default to null, meaning "leave it out and use the app's default";
+  # TOML has no null, so they go before the file is written. lib.filterAttrsRecursive doesn't
+  # look inside lists, and [[wm.rules]] is a list.
+  stripNulls = v:
+    if builtins.isAttrs v
+    then lib.mapAttrs (_: stripNulls) (lib.filterAttrs (_: x: x != null) v)
+    else if builtins.isList v
+    then map stripNulls v
+    else v;
+
   checkedConfig =
     pkgs.runCommand "teacup-config.toml" {
-      raw = toml.generate "teacup-config-unchecked.toml" cfg.settings;
+      raw = toml.generate "teacup-config-unchecked.toml" (stripNulls cfg.settings);
     } ''
       ${lib.concatMapStrings (a: ''
           ${a.package}/bin/${a.cli} config check "$raw"
@@ -131,15 +279,20 @@ in {
         {
           keys.super = "ctrl-cmd";
           keybinds.super-enter = "open -a Ghostty";
-          wm.width_presets = ["1/2"];
+          wm = {
+            width_presets = ["1/2"];
+            bindings.ctrl-1 = "workspace 1";
+            rules = [{bundle = "com.mitchellh.ghostty"; layout = "tile"; workspace = 3;}];
+          };
         }
       '';
       description = ''
         Written as TOML to `~/.config/teacup/config.toml` (a symlink into the store), shared by
         all three apps, which reload it on every rebuild. Option names match the TOML keys.
-        TeaKit's sections are typed; the modules' sections (`wm`, `clipboard`, `caps_lock`
-        and so on) are free-form until the modules are built. Either way the generated file
-        is checked with `config check` at build time, so a bad combo fails the rebuild.
+        TeaKit's sections and `wm` are typed; the utilities' sections (`clipboard`,
+        `caps_lock` and so on) are free-form until that module is built. Either way the
+        generated file is checked with `config check` at build time, so a bad combo or an
+        invalid regular expression fails the rebuild.
       '';
       type = types.submodule {
         freeformType = toml.type;
@@ -153,6 +306,11 @@ in {
               shift and cmd, joined by `-`. Set once here even when TeaWM.app and TeaUtils.app
               run side by side.
             '';
+          };
+          wm = mkOption {
+            type = wmType;
+            default = {};
+            description = "The window manager (`[wm]`, `[wm.swipe]`, `[wm.bindings]`, `[[wm.rules]]`).";
           };
           keybinds = mkOption {
             type = types.attrsOf types.str;

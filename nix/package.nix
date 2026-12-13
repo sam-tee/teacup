@@ -19,6 +19,8 @@ swiftPackages.stdenv.mkDerivation {
       ../Resources
       ../scripts/bundle.sh
       ../scripts/check-imports.sh
+      # TeaWMTests checks the dev run's config (the user's real setup) stays valid.
+      ../dev-config.toml
     ];
   };
 

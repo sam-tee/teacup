@@ -123,10 +123,10 @@ Added after review. The repo builds three apps, each a thin executable target th
 
 ### 3.3 Off-screen columns
 
-- **Partly visible:** a column that only partly fits stays partly visible at the screen edge, as in niri. Clicking it focuses it and scrolls it into view. Hovering never does.
+- **Partly visible:** a column that only partly fits stays partly visible at the screen edge, as in niri. Hovering it focuses it where it is, without scrolling (confirmed after the first test day). Clicking it focuses it and scrolls it into view, and so does any command run on it.
 - **Fully off-screen:** macOS won't place a window fully off-screen, so these columns sit at the left or right edge with a **1 px sliver** visible (AeroSpace, rift and OmniWM use 1 px; Paneru uses 5). Windows can be pushed down or sideways but never up, because apps keep their title bar below the menu bar.
 - **Windows of hidden workspaces** are parked in a bottom corner, AeroSpace-style, with 1 px visible.
-- **Hover focus** ignores slivers and parked windows.
+- **Hover focus** ignores slivers and parked windows: a sliver would hand the keyboard to a window you can't see.
 
 ### 3.4 Windows that won't fit
 
@@ -150,6 +150,7 @@ Some windows refuse the size they're given (minimum sizes, fixed-size panels).
 - **Toggle:** `super-v` switches the focused window between floating and tiled.
 - **Position:** floating windows belong to a workspace and remember their position there. New ones are centred on the screen.
 - **Stacking order:** floating windows are kept on top by **raising them when they get focus and after each layout change**. Other apps' window levels can't be changed with SIP on, so a tiled window you click will come in front of a floating one, as on stock macOS.
+  - **Exception, found in step 3:** floating windows that belong to the **focused app** aren't raised over its focused window, because raising them stole focus. They sit just below it instead.
 - **Sticky windows** appear on every workspace. A built-in rule makes picture-in-picture windows (title matching `Picture.*(in)?.*[Pp]icture`, your Paneru regex) **floating and sticky**. Chrome and Helium's PiP window already floats above everything on its own. Safari's PiP is drawn by macOS and is already on every Space.
 - **Rules** (`[[wm.rules]]`) match on app bundle ID, plus an optional title regex and subrole (standard windows only, by default). They can set:
   - `layout = "tile" | "float"`, which covers your Ghostty case;
@@ -200,16 +201,18 @@ Your config changes the workspace keys to `ctrl-1…9` and `ctrl-shift-1…9`.
   - **Three-finger vertical swipe:** up goes to the **next** workspace, down to the previous one.
   - **Mouse:** `super` + scroll wheel does the same for a mouse.
 - **Next and previous workspace** (from swipes or keys) **skip empty workspaces and stop at the ends** rather than wrapping. *Settled by default, not explicitly confirmed.* Both are configurable.
+- **Recognising a swipe** (found in the first test day): three-finger gesture events have no phase, and once macOS turns the swipe into scrolling, events with no touches arrive between them. The recogniser skips other finger counts rather than ending the swipe on them, and a swipe ends when three-finger events stop for 150 ms. That scrolling also reaches the app under the pointer, so the tap swallows any scroll gesture that begins within 100 ms of a three-finger event, through to the end of its momentum. The gesture events themselves pass through. Touches are read on the main thread with `NSEvent.allTouches()`, leaving out resting fingers, as the spike and AeroSwipe do: read on the tap's own thread, no three-finger touches came through at all. `status` shows the finger counts it saw and the swipes it recognised.
 - **Requirement:** macOS's own three-finger swipes must be off. They already are in dendrix (`TrackpadThreeFinger*SwipeGesture = 0`), and tea-wm warns if they're on.
 - **Following your fingers** (continuous swipe) is back-burnered: it means moving every window on every frame, and the research found that slow and jittery for Chrome and Electron apps. So is an overlay that previews where a swipe will land.
 
 ### 4.3 Focus
 
-- **Focus follows mouse: on.** It waits about 100–150 ms (to be tuned) before focusing what's under the pointer. It ignores partly visible columns, slivers and parked windows, and it ignores pointer movement that tea-wm caused itself when warping the mouse. That last point stops the two options below from triggering each other in a loop.
-- **Mouse follows focus: on, lazy.** When you focus a window by keyboard or swipe, the pointer moves to its centre, but only if it isn't already inside that window (AeroSpace's `window-lazy-center`).
+- **Focus follows mouse: on.** It waits about 100–150 ms (to be tuned) before focusing what's under the pointer. It focuses partly visible columns without scrolling them (3.3), ignores slivers and parked windows, and ignores pointer movement that tea-wm caused itself when warping the mouse. That last point stops the two options below from triggering each other in a loop.
+- **Mouse follows focus: on, lazy.** When you focus a window by keyboard or swipe, the pointer moves to its centre, but only if it isn't already inside that window (AeroSpace's `window-lazy-center`). The same goes for a command that moves the focused window out from under the pointer, such as a swap: otherwise the next nudge of the mouse would hover-focus the neighbour now under it.
 - **Focus changed outside tea-wm** (⌘-Tab, a Dock click, `open -a` from a launcher key, a notification click): tea-wm switches to the workspace holding that window and scrolls it into view. *Assumed, not asked.* The exception is the close case below.
 - **After closing the focused window, focus stays on the current workspace** (confirmed). It goes to the previously focused window on that workspace if it's still there, otherwise the column to the left, otherwise the one to the right. If the workspace is now empty, nothing is focused and you stay there.
   - **Why the exception matters:** when you close an app's last window, macOS activates some other app on its own, often one whose windows are parked on another workspace. tea-wm treats an app activation that follows a window closing within a short window of time (about 300 ms, to be tuned) as macOS's doing, not yours. It then puts focus back on the current workspace instead of switching away.
+  - **⌘Q:** quitting an app activates the next one before macOS reports the quit, so no window has closed yet as far as tea-wm knows. Before following an activation to another workspace, tea-wm checks the current workspace's windows against the window server and treats any that have gone as just closed.
 
 ### 4.4 Native fullscreen: placeholder column (trial)
 
@@ -263,6 +266,7 @@ Before writing a frame, the AX layer switches off `AXEnhancedUserInterface` on t
 
 - **On startup:** restore the saved layout (`$XDG_STATE_HOME/teacup/wm-layout.json`) for windows that still match (window ID plus process ID). Any other window goes through the rules, or joins the current workspace.
 - **On quit,** including turning the WM module off: every parked and off-screen window is moved back on screen.
+- **Rescued windows keep their tiled size.** Only their position is changed so they're fully on screen; teacup doesn't remember or restore each window's size from before it managed it.
 - **After a crash:** launchd restarts the app and it takes the windows back. `teacup wm rescue` brings every window on screen by hand.
 
 ### 4.10 Warnings
@@ -373,6 +377,6 @@ These were filled in with defaults during writing. Object to any of them:
 3. **Previous-workspace key** defaults to `super-backtick` (4.1).
 4. **Skip-empty and no-wrap** for next and previous workspace, settled by silence (4.2).
 5. **Windows larger than their column** keep their size and widen the column (3.4).
-6. **Floating windows stay on top only by being raised**, not by window level (3.6).
+6. **Floating windows stay on top only by being raised**, not by window level, and not over the focused app's own focused window (3.6).
 7. **Hover-focus delay** is about 100–150 ms, tuned by hand.
 8. **New floating windows** open centred.
