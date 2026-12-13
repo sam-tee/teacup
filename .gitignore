@@ -1,0 +1,5 @@
+.build/
+.cache/
+result
+result-*
+.DS_Store
