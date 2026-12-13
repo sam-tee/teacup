@@ -35,8 +35,8 @@ public enum Paths {
             .appending(path: configName, directoryHint: .isDirectory).appending(path: "config.toml")
     }
 
-    /// Set once at startup from the global `--config FILE` option. Nothing reads the config
-    /// yet (roadmap step 2); it's accepted now so the dev script can pass it.
+    /// Set once at startup from the global `--config FILE` option, for the app (the dev run
+    /// passes dev-config.toml) and for the CLI's `config check` and `config path`.
     nonisolated(unsafe) public static var configOverride: URL?
 
     /// Creates an owner-only directory (and any missing parents).

@@ -1,17 +1,25 @@
 # Config for the signed dev run: `nix run .#dev`, `.#dev-wm` or `.#dev-utils`.
 #
 # The dev app gets `--config dev-config.toml` instead of ~/.config/teacup/config.toml, so
-# trying settings here never touches the installed copy. Nothing reads it yet: the config
-# parser arrives in roadmap step 2. The sketch below is from docs/design.md 5.1.
+# trying settings here never touches the installed copy. It reloads on save; check it with
+# `nix run .#tea-wm -- config check dev-config.toml`.
 
-# [keys]
-# super = "ctrl-cmd"
+[keys]
+super = "ctrl-cmd"         # as the real config sets it (design 2.2)
 
-# [keybinds]
-# super-enter = "open -a Ghostty"
+[keybinds]
+# Safe, observable test keys. Nothing mac-utils binds (ctrl-shift-v, ctrl-cmd-p,
+# ctrl-cmd-enter/e/b/t/z), so the two can run side by side.
+#
+# The dev script sets XDG_STATE_HOME to the checkout's .cache/, and keybinds run with the
+# app's environment, so this lands in .cache/keybind-fired. ($PWD would be your home
+# directory: keybinds run there.)
+super-shift-f12 = 'date >> "$XDG_STATE_HOME/keybind-fired"'
+# Its output goes to the log: log stream --predicate 'category == "keybinds"'
+super-shift-f11 = 'echo "keybind output goes to the log"; echo "and so does stderr" >&2'
 
+# Sections of modules that don't exist yet are accepted as they are (docs/design.md 5.1).
 # [wm]
-# enabled = true
 # new_column_width = "auto"
 # width_presets = ["1/2"]
 

@@ -2,20 +2,28 @@ import AppKit
 import ApplicationServices
 
 /// The menubar app shell every teacup app shares: start-up checks, status item, control socket,
-/// and starting and stopping the modules.
+/// config, input centre, warnings, and starting and stopping the modules.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let spec: AppSpec
     let modules: [TeaModule]
+    let store: ConfigStore
+    let input = InputCentre()
+    let warnings = WarningCentre()
+    private(set) lazy var host = TeaHost(input: input, warnings: warnings, store: store)
+    private(set) lazy var notifier = Notifier(appName: displayName)
 
     private var statusItem: NSStatusItem?
     private var server: IPCServer?
     private var signalSources: [DispatchSourceSignal] = []
     private var started = false
+    private lazy var commands: [String: ModuleCommand] =
+        Dictionary(modules.flatMap(\.commands).map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
 
     init(spec: AppSpec, modules: [TeaModule]) {
         self.spec = spec
         self.modules = modules
+        self.store = ConfigStore(schema: configSchema(for: spec, modules: modules), url: Paths.configFile)
     }
 
     /// "TeaWM Dev" for the dev build, from its rewritten Info.plist.
@@ -51,21 +59,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try Paths.ensurePrivateDir(Paths.stateDir(for: spec))
             let server = IPCServer(path: socketPath) { [weak self] args in
                 guard let self else { return .fail("app is shutting down") }
-                return self.handle(args)
+                return await self.handle(args)
             }
             try server.start()
             self.server = server
         } catch {
-            log.error("control socket failed: \(String(describing: error), privacy: .public)")
+            ipcLog.error("control socket failed: \(String(describing: error), privacy: .public)")
         }
 
-        for module in modules { module.start() }
+        // Config first: modules get theirs (and register their bindings) before they start.
+        store.apply = { [weak self] config in self?.apply(config) ?? [] }
+        store.onChange = { [weak self] in self?.problemsChanged() }
+        warnings.onChange = { [weak self] in self?.problemsChanged() }
+        input.onStateChange = { [weak self] in self?.inputStateChanged() }
+        store.start()
+
+        for module in modules { module.start(host: host) }
+        input.start()
         started = true
+        // Long enough for the modules' start-up checks to report, so they arrive as one.
+        notifier.arm(after: 3)
         log.info("\(self.displayName, privacy: .public) started with modules \(self.moduleList, privacy: .public); accessibility \(AXIsProcessTrusted() ? "granted" : "missing", privacy: .public)")
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         server?.stop()
+        input.stop()
         if started { for module in modules.reversed() { module.stop() } }
     }
 
@@ -79,6 +98,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             source.resume()
             signalSources.append(source)
         }
+    }
+
+    // MARK: Config
+
+    /// Brings a config into force: TeaKit's `[keybinds]` first, then each module's bindings,
+    /// into one new table that replaces the old one in a single step.
+    private func apply(_ config: TeaConfig) -> [String] {
+        var registrar = BindingRegistrar()
+        for bind in config.keybinds {
+            registrar.register(binding: bind.combo, id: bind.id) { KeybindRunner.run(bind) }
+        }
+        for module in modules { module.apply(config, bindings: &registrar) }
+        input.setBindings(registrar.build())
+        return registrar.problems
+    }
+
+    private func inputStateChanged() {
+        let message: String? = switch input.state {
+        case .waitingForAccessibility:
+            "Accessibility not granted: key bindings and gestures are off until you grant it to \(displayName) in System Settings › Privacy & Security › Accessibility"
+        case .failed: "the input tap could not be created; key bindings and gestures are off (retrying)"
+        case .disabled: "macOS disabled the input tap and it would not come back (retrying)"
+        case .notStarted, .enabled: nil
+        }
+        warnings.set("accessibility", source: "teakit", message)
+    }
+
+    /// Everything worth a notification: config problems and warnings.
+    private func problemsChanged() {
+        notifier.update(store.problems.map { "config: \($0)" } + warnings.all.map(\.message))
     }
 
     // MARK: No double running
@@ -124,25 +173,119 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         title.isEnabled = false
         menu.addItem(title)
 
-        menu.addItem(.sectionHeader(title: "Modules"))
+        // Each module's own section.
         for module in modules {
-            let mi = NSMenuItem(title: module.displayName, action: nil, keyEquivalent: "")
-            mi.isEnabled = false
-            menu.addItem(mi)
+            menu.addItem(.separator())
+            menu.addItem(.sectionHeader(title: module.displayName))
+            let items = module.menuItems()
+            if items.isEmpty {
+                menu.addItem(disabled("Nothing here yet"))
+            }
+            for mi in items { menu.addItem(mi) }
         }
 
+        // TeaKit's: problems first, since the menu is where you look when something's wrong.
         menu.addItem(.separator())
-        if AXIsProcessTrusted() {
-            let ok = NSMenuItem(title: "Accessibility Granted", action: nil, keyEquivalent: "")
-            ok.isEnabled = false
-            menu.addItem(ok)
-        } else {
-            let grant = NSMenuItem(title: "Grant Accessibility…", action: #selector(openAccessibilitySettings), keyEquivalent: "")
-            grant.target = self
-            menu.addItem(grant)
+        let problems = store.problems
+        let warns = warnings.all
+        if !problems.isEmpty || !warns.isEmpty {
+            menu.addItem(.sectionHeader(title: "Problems"))
+            for p in problems { menu.addItem(problemItem("Config: " + p)) }
+            for w in warns { menu.addItem(problemItem(w.message)) }
+            menu.addItem(.separator())
         }
+
+        if AXIsProcessTrusted() {
+            menu.addItem(disabled("Accessibility Granted"))
+        } else {
+            menu.addItem(item("Grant Accessibility…", #selector(openAccessibilitySettings)))
+        }
+        let binds = NSMenuItem(title: "Keybinds", action: nil, keyEquivalent: "")
+        binds.submenu = keybindsMenu()
+        menu.addItem(binds)
+        menu.addItem(item("Reload Config", #selector(reloadConfig)))
+        menu.addItem(item("Open Config", #selector(openConfig)))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit \(displayName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    private func item(_ title: String, _ action: Selector) -> NSMenuItem {
+        let mi = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        mi.target = self
+        return mi
+    }
+
+    private func disabled(_ title: String) -> NSMenuItem {
+        let mi = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        mi.isEnabled = false
+        return mi
+    }
+
+    /// A problem row: shortened in the menu, whole in its tooltip; clicking opens the config.
+    private func problemItem(_ text: String) -> NSMenuItem {
+        let short = text.count > 70 ? String(text.prefix(69)) + "…" : text
+        let mi = item("⚠︎ " + short, #selector(openConfig))
+        mi.toolTip = text
+        return mi
+    }
+
+    /// `[keybinds]`, as in mac-utils: clicking one runs it, as if its keys had been pressed.
+    private func keybindsMenu() -> NSMenu {
+        let menu = NSMenu()
+        let binds = store.config.keybinds
+        if binds.isEmpty {
+            menu.addItem(disabled("No keybinds set"))
+        }
+        let active = Set(input.bindings.bindings.values.map(\.id))
+        for bind in binds {
+            var title = bind.command
+            if title.count > 48 { title = String(title.prefix(47)) + "…" }
+            let mi = item(active.contains(bind.id) ? title : "⚠︎ " + title, #selector(runKeybind(_:)))
+            mi.representedObject = bind.name
+            mi.toolTip = "\(bind.combo.display)  \(bind.name)\n\(bind.command)"
+            Self.showShortcut(bind.combo, on: mi)
+            menu.addItem(mi)
+        }
+        menu.addItem(.separator())
+        menu.addItem(item("Edit Keybinds…", #selector(openConfig)))
+        return menu
+    }
+
+    @objc func runKeybind(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String,
+              let bind = store.config.keybinds.first(where: { $0.name == name }) else { return }
+        KeybindRunner.run(bind)
+    }
+
+    /// Purely informational: shows a global shortcut next to a menu item.
+    private static func showShortcut(_ combo: KeyCombo, on mi: NSMenuItem) {
+        mi.keyEquivalent = menuKeyEquivalent(combo.key)
+        var mask: NSEvent.ModifierFlags = []
+        if combo.modifiers.contains(.command) { mask.insert(.command) }
+        if combo.modifiers.contains(.control) { mask.insert(.control) }
+        if combo.modifiers.contains(.option) { mask.insert(.option) }
+        if combo.modifiers.contains(.shift) { mask.insert(.shift) }
+        mi.keyEquivalentModifierMask = mask
+    }
+
+    /// The character NSMenuItem draws for a key name (so ↩, ←, F5 etc. show up too).
+    private static func menuKeyEquivalent(_ key: String) -> String {
+        func fn(_ code: Int) -> String { String(Character(UnicodeScalar(UInt16(code))!)) }
+        switch key {
+        case "return": return "\r"
+        case "tab": return "\t"
+        case "space": return " "
+        case "delete": return "\u{8}"
+        case "escape": return "\u{1b}"
+        case "left": return fn(NSLeftArrowFunctionKey)
+        case "right": return fn(NSRightArrowFunctionKey)
+        case "up": return fn(NSUpArrowFunctionKey)
+        case "down": return fn(NSDownArrowFunctionKey)
+        default:
+            if key.count == 1 { return key }
+            if KeyCombo.isFunctionKey(key), let n = Int(key.dropFirst()), (1...20).contains(n) { return fn(NSF1FunctionKey + n - 1) }
+            return ""
+        }
     }
 
     @objc func openAccessibilitySettings() {
@@ -151,20 +294,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc func reloadConfig() { store.reloadNow() }
+
+    /// Opens the config in its default app, or shows it in Finder if `.toml` has none.
+    @objc func openConfig() {
+        let url = store.url
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            NSWorkspace.shared.activateFileViewerSelecting([url.deletingLastPathComponent()])
+            return
+        }
+        if NSWorkspace.shared.urlForApplication(toOpen: url) != nil {
+            NSWorkspace.shared.open(url)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
     // MARK: Commands from the CLI
 
-    func handle(_ argv: [String]) -> IPCResponse {
-        guard let cmd = argv.first else { return .ok(usageText(for: spec)) }
+    func handle(_ argv: [String]) async -> IPCResponse {
+        ipcLog.debug("command: \(argv.joined(separator: " "), privacy: .public)")
+        guard let cmd = argv.first else { return .ok(usage) }
         switch cmd {
         case "status":
-            return .ok(statusReport())
+            switch Array(argv.dropFirst()) {
+            case []: return .ok(statusReport().text())
+            case ["--json"]: return .ok(statusReport().json())
+            default: return .fail("usage: \(spec.cliName) status [--json]", code: 2)
+            }
+        case "reload":
+            store.reloadNow()
+            if store.problems.isEmpty { return .ok("\(store.url.path): \(store.stateDescription)") }
+            return .fail((["\(store.url.path): \(store.stateDescription)"] + store.problems).joined(separator: "\n"))
         case "quit":
             // After the reply has gone out, so the CLI doesn't report a crash.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { NSApp.terminate(nil) }
             return .ok()
         case "help", "-h", "--help":
-            return .ok(usageText(for: spec))
+            return .ok(usage)
+        case "version", "--version":
+            return .ok("\(spec.cliName) \(appVersion)")
+        case "config":
+            // The CLI answers these itself; only an old CLI would send them here.
+            return .fail("\(spec.cliName) config: runs in the CLI, not the app", code: 2)
         default:
+            if let command = commands[cmd] {
+                return await command.run(Array(argv.dropFirst()))
+            }
             // Every app accepts the same command tree (design 2.4), so a command for a module
             // this app doesn't contain gets a pointer to the app that does.
             if let owner = ModuleID.owning(command: cmd) {
@@ -174,32 +350,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let others = AppSpec.all.filter { $0.modules.contains(owner) }.map(\.cliName)
                 return .fail("\(spec.cliName) \(cmd): \(spec.name) doesn't contain the \(owner) module; use \(others.joined(separator: " or "))", code: 2)
             }
-            return .fail("unknown command '\(cmd)'\n\n\(usageText(for: spec))", code: 2)
+            return .fail("unknown command '\(cmd)'\n\n\(usage)", code: 2)
         }
     }
 
-    func statusReport() -> String {
-        let id = Bundle.main.bundleIdentifier ?? spec.bundleID
-        var lines: [String] = []
-        lines.append("app:           \(displayName) \(appVersion) (\(id))")
-        lines.append("path:          \(Bundle.main.bundlePath)")
-        lines.append("pid:           \(getpid())")
-        lines.append("modules:       " + modules.map { "\($0.id) (\($0.displayName))" }.joined(separator: ", "))
-        lines.append("accessibility: \(AXIsProcessTrusted() ? "yes" : "no")")
-        lines.append("socket:        \(socketPath)")
-        lines.append("config:        \(Paths.configFile.path) (not read yet)")
-        return lines.joined(separator: "\n")
-    }
-}
+    private var usage: String { usageText(for: spec, commands: modules.flatMap(\.commands)) }
 
-extension ModuleID {
-    /// Top-level CLI commands and the module they belong to, including modules this binary
-    /// wasn't built with, so the error can say which app to use instead.
-    static func owning(command: String) -> ModuleID? {
-        switch command {
-        case "wm": return .wm
-        case "clip", "clipboard", "colour", "color", "suspend", "scroll", "clean", "cleaner", "caps-lock": return .utils
-        default: return nil
-        }
+    func statusReport() -> StatusReport {
+        let c = input.counters.snapshot
+        let now = TapCounters.now()
+        let table = input.bindings
+        let keybindCommands = Dictionary(store.config.keybinds.map { ($0.id, $0.command) }, uniquingKeysWith: { a, _ in a })
+        return StatusReport(
+            app: .init(name: displayName, version: appVersion, bundleID: Bundle.main.bundleIdentifier ?? spec.bundleID,
+                       path: Bundle.main.bundlePath, pid: getpid()),
+            modules: modules.map { .init(id: $0.id.rawValue, name: $0.displayName, status: $0.statusLines()) },
+            accessibility: AXIsProcessTrusted(),
+            socket: socketPath,
+            config: .init(path: store.url.path, state: store.stateDescription,
+                          exists: !store.fileMissing, lastRead: store.lastRead, lastLoaded: store.lastApplied,
+                          keptLastGood: store.keptLastGood, problems: store.problems,
+                          superModifiers: "\(store.config.superModifiers.configName) (\(store.config.superModifiers.display))"),
+            input: .init(tap: input.stateDescription, events: c.events, swallowed: c.swallowed, reenables: c.reenables,
+                         disabledByTimeout: c.timeouts, disabledByUserInput: c.userInputDisables,
+                         slowestCallbackMicroseconds: c.maxCallbackNs / 1000,
+                         lastEventSecondsAgo: c.lastEventNs == 0 ? nil : (now &- c.lastEventNs) / 1_000_000_000,
+                         bindings: table.count, subscribers: input.subscriberCount),
+            bindings: table.sorted.map { .init(id: $0.id, combo: $0.combo.display, command: keybindCommands[$0.id]) },
+            warnings: warnings.all.map { .init(source: $0.source, message: $0.message) }
+        )
     }
 }

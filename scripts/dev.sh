@@ -112,10 +112,11 @@ fi
 cat <<EOF
 $display (dev build)
   app:      $dest (signed: $identity)
-  config:   $config (passed as --config; not read until roadmap step 2)
+  config:   $config (passed as --config; reloads on save)
   scratch:  $scratch (gitignored)
   CLI:      XDG_STATE_HOME=$scratch nix run .#$cli -- status
   logs:     log stream --level debug --predicate 'subsystem == "$bundle_id"'
+  keybinds: [keybinds] commands run with XDG_STATE_HOME=$scratch; their output is in the log
   output:   $out
 Accessibility is granted to "$display" separately from the installed $name.app.
 Ctrl-C to stop.

@@ -1,5 +1,7 @@
 import Foundation
 
+// Pure: Foundation only.
+
 /// A feature module's identity. TeaKit knows the IDs (it has to, to stop two apps running the
 /// same module) but nothing else about the modules themselves.
 public struct ModuleID: RawRepresentable, Hashable, Comparable, Sendable, CustomStringConvertible {
@@ -11,6 +13,30 @@ public struct ModuleID: RawRepresentable, Hashable, Comparable, Sendable, Custom
 
     public var description: String { rawValue }
     public static func < (a: ModuleID, b: ModuleID) -> Bool { a.rawValue < b.rawValue }
+
+    /// Every module's top-level CLI commands, including modules this binary wasn't built with,
+    /// so the error for a missing one can say which app to use instead. A module's own
+    /// `TeaModule.commands` must stay within its entry (checked at start-up).
+    public static let commands: [ModuleID: Set<String>] = [
+        .wm: ["wm"],
+        .utils: ["clip", "clipboard", "colour", "color", "suspend", "scroll", "clean", "cleaner", "caps-lock"],
+    ]
+
+    /// Every module's top-level config sections, for the same reason: TeaWM.app has to know
+    /// that `[clipboard]` is TeaUtils' and not a typo. A module's `configSections` must stay
+    /// within its entry (checked at start-up).
+    public static let configSections: [ModuleID: Set<String>] = [
+        .wm: ["wm"],
+        .utils: ["clipboard", "caps_lock", "scroll", "colour", "suspend", "cleaner"],
+    ]
+
+    public static func owning(command: String) -> ModuleID? {
+        commands.first { $0.value.contains(command) }?.key
+    }
+
+    public static func owning(section: String) -> ModuleID? {
+        configSections.first { $0.value.contains(section) }?.key
+    }
 }
 
 /// One of the three apps the repo builds (design 2.4).

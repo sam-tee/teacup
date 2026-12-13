@@ -39,18 +39,30 @@ public struct ArgsError: Error, CustomStringConvertible {
     public var description: String { message }
 }
 
-public func usageText(for app: AppSpec) -> String {
-    """
-    usage: \(app.cliName) [--config FILE] <command>
-
-      --config FILE   use FILE instead of ~/.config/teacup/config.toml
-                      (accepted, not read yet: config arrives in roadmap step 2)
-
-      status          app name, modules, Accessibility permission
-      quit            stop the running \(app.name).app
-      version | help
-
-    \(app.name).app must already be running; the CLI talks to it over
-    $XDG_STATE_HOME/\(app.cliName)/ctl.sock (default ~/.local/state/\(app.cliName)/ctl.sock).
-    """
+public func usageText(for app: AppSpec, commands: [ModuleCommand] = []) -> String {
+    func row(_ command: String, _ what: String) -> String {
+        "  " + command.padding(toLength: 22, withPad: " ", startingAt: 0) + what
+    }
+    var lines = [
+        "usage: \(app.cliName) [--config FILE] <command>",
+        "",
+        row("--config FILE", "use FILE instead of ~/.config/teacup/config.toml"),
+        "",
+        row("status [--json]", "app, modules, Accessibility, config, input tap, warnings"),
+        row("reload", "read the config again now (it also reloads on save)"),
+        row("quit", "stop the running \(app.name).app"),
+    ]
+    lines += commands.map { row("\($0.name) …", $0.summary) }
+    lines += [
+        "",
+        row("config check [FILE]", "validate FILE (default: the config); exits 1 on problems"),
+        row("config path", "print the config file's path"),
+        row("config default", "print the defaults as TOML"),
+        row("version | help", ""),
+        "",
+        "`config` runs here and needs no running app. Everything else talks to the running",
+        "\(app.name).app over $XDG_STATE_HOME/\(app.cliName)/ctl.sock",
+        "(default ~/.local/state/\(app.cliName)/ctl.sock).",
+    ]
+    return lines.map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }.joined(separator: "\n")
 }

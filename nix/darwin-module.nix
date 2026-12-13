@@ -1,5 +1,5 @@
-# nix-darwin module, outline (roadmap step 1). Typed settings, a build-time `config check`
-# and the rest arrive with the config in step 2.
+# nix-darwin module: picks the app(s) from the enabled modules, installs them signed on
+# activation, and writes the config, typed for TeaKit's sections and checked at build time.
 {self}: {
   config,
   lib,
@@ -53,7 +53,20 @@
       ln -s ${a.package}/Applications/${a.name}.app/Contents/MacOS/${a.name} $out/bin/${a.cli}
     '';
 
-  configFile = toml.generate "teacup-config.toml" cfg.settings;
+  # Fails the rebuild on anything the app would report as a problem (a bad combo, an unknown
+  # key, two bindings on the same keys), as mac-utils' module does. Each chosen app checks
+  # it, since each reads the sections of the modules it contains. The CLI needs no running
+  # app for this.
+  checkedConfig =
+    pkgs.runCommand "teacup-config.toml" {
+      raw = toml.generate "teacup-config-unchecked.toml" cfg.settings;
+    } ''
+      ${lib.concatMapStrings (a: ''
+          ${a.package}/bin/${a.cli} config check "$raw"
+        '')
+        selected}
+      cp "$raw" $out
+    '';
 in {
   options.services.teacup = {
     enable = mkEnableOption "teacup, a scrolling tiling window manager and menubar utilities";
@@ -104,20 +117,59 @@ in {
       description = "Start the app(s) when the user logs in (launchd user agents).";
     };
 
+    configFile = mkOption {
+      type = types.path;
+      readOnly = true;
+      default = checkedConfig;
+      defaultText = literalExpression "generated from settings and checked with `config check`";
+      description = "The validated config.toml generated from `settings`.";
+    };
+
     settings = mkOption {
-      inherit (toml) type;
       default = {};
       example = literalExpression ''
         {
           keys.super = "ctrl-cmd";
+          keybinds.super-enter = "open -a Ghostty";
           wm.width_presets = ["1/2"];
         }
       '';
       description = ''
         Written as TOML to `~/.config/teacup/config.toml` (a symlink into the store), shared by
-        all three apps. Free-form for now: typed options with the apps' defaults, checked at
-        build time, come with the config parser in roadmap step 2.
+        all three apps, which reload it on every rebuild. Option names match the TOML keys.
+        TeaKit's sections are typed; the modules' sections (`wm`, `clipboard`, `caps_lock`
+        and so on) are free-form until the modules are built. Either way the generated file
+        is checked with `config check` at build time, so a bad combo fails the rebuild.
       '';
+      type = types.submodule {
+        freeformType = toml.type;
+        options = {
+          keys.super = mkOption {
+            type = types.str;
+            default = "ctrl-alt-cmd";
+            example = "ctrl-cmd";
+            description = ''
+              The modifiers `super` stands for in every key binding: any of ctrl, alt (or opt),
+              shift and cmd, joined by `-`. Set once here even when TeaWM.app and TeaUtils.app
+              run side by side.
+            '';
+          };
+          keybinds = mkOption {
+            type = types.attrsOf types.str;
+            default = {};
+            example = {
+              super-enter = "open -a Ghostty";
+              super-e = "open -na Ghostty --args -e yazi";
+            };
+            description = ''
+              Key combos that run a shell command (`/bin/sh -c`, not waited for; the output goes
+              to the log). Names are AeroSpace-style combos such as `super-enter`, `ctrl-cmd-h`
+              or `super-shift-1`. Every app runs them, so set them for one app only if you run
+              the split pair with different configs.
+            '';
+          };
+        };
+      };
     };
   };
 
@@ -155,7 +207,7 @@ in {
         env =
           {
             TEACUP_APP = "${a.package}/Applications/${a.name}.app";
-            TEACUP_CONFIG = "${configFile}";
+            TEACUP_CONFIG = "${cfg.configFile}";
             TEACUP_BIN_DIR = "";
             TEACUP_IF_CHANGED = "1";
           }

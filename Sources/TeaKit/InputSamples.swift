@@ -1,0 +1,183 @@
+import Foundation
+
+// Pure: Foundation only. The input centre's tap turns gesture and scroll events into these
+// plain values on its own thread; subscribers get them on the main actor.
+
+/// One finger on the trackpad. Positions are normalised to the trackpad, 0...1, with the
+/// origin at the bottom left (so up is +y).
+public struct Touch: Equatable, Sendable {
+    /// Stable for as long as the finger stays down; tells fingers apart between samples.
+    public var id: Int
+    public var x: Double
+    public var y: Double
+
+    public init(id: Int, x: Double, y: Double) {
+        self.id = id
+        self.x = x
+        self.y = y
+    }
+}
+
+/// A trackpad gesture event (NSEvent type 29). Three-finger samples carry no phase (spike 5),
+/// so recognisers work from the touches and their timing alone.
+public struct GestureSample: Equatable, Sendable {
+    /// Seconds, monotonic (the event's timestamp).
+    public var time: TimeInterval
+    public var touches: [Touch]
+    public var modifiers: KeyCombo.Modifiers
+
+    public init(time: TimeInterval, touches: [Touch], modifiers: KeyCombo.Modifiers = []) {
+        self.time = time
+        self.touches = touches
+        self.modifiers = modifiers
+    }
+
+    public var fingers: Int { touches.count }
+}
+
+/// A scroll event, from a mouse wheel or a two-finger trackpad scroll.
+public struct ScrollSample: Equatable, Sendable {
+    /// CGScrollPhase: the phase of a trackpad scroll. Mouse wheels have none.
+    public enum Phase: Int, Sendable {
+        case none = 0, began = 1, changed = 2, ended = 4, cancelled = 8, mayBegin = 128
+    }
+
+    /// CGMomentumScrollPhase: the scrolling that carries on after the fingers lift.
+    public enum Momentum: Int, Sendable {
+        case none = 0, begin = 1, `continue` = 2, end = 3
+    }
+
+    public var time: TimeInterval
+    /// In points, +y is content moving down (the fingers or wheel moving towards you).
+    public var deltaX: Double
+    public var deltaY: Double
+    /// Trackpads and Magic Mice send continuous deltas; a notched wheel doesn't.
+    public var continuous: Bool
+    public var phase: Phase
+    public var momentum: Momentum
+    public var modifiers: KeyCombo.Modifiers
+
+    public init(time: TimeInterval, deltaX: Double, deltaY: Double, continuous: Bool,
+                phase: Phase = .none, momentum: Momentum = .none, modifiers: KeyCombo.Modifiers = []) {
+        self.time = time
+        self.deltaX = deltaX
+        self.deltaY = deltaY
+        self.continuous = continuous
+        self.phase = phase
+        self.momentum = momentum
+        self.modifiers = modifiers
+    }
+}
+
+public enum InputSample: Equatable, Sendable {
+    case gesture(GestureSample)
+    case scroll(ScrollSample)
+}
+
+/// What a subscriber wants kept from other apps. Declared up front, because the tap has to
+/// decide in its callback, on its own thread, before the subscriber has seen the event.
+public struct SwallowRule: Equatable, Sendable {
+    /// Gesture events with exactly this many fingers, e.g. `[3]` for the WM's swipes.
+    public var gestureFingers: Set<Int>
+    /// Scroll events with exactly these modifiers held, e.g. `super` + scroll.
+    public var scrollModifiers: Set<KeyCombo.Modifiers>
+
+    public init(gestureFingers: Set<Int> = [], scrollModifiers: Set<KeyCombo.Modifiers> = []) {
+        self.gestureFingers = gestureFingers
+        self.scrollModifiers = scrollModifiers
+    }
+
+    public static let none = SwallowRule()
+
+    public func swallows(_ sample: InputSample) -> Bool {
+        switch sample {
+        case .gesture(let g): gestureFingers.contains(g.fingers)
+        case .scroll(let s): scrollModifiers.contains(s.modifiers)
+        }
+    }
+
+    public func union(_ other: SwallowRule) -> SwallowRule {
+        SwallowRule(gestureFingers: gestureFingers.union(other.gestureFingers),
+                    scrollModifiers: scrollModifiers.union(other.scrollModifiers))
+    }
+}
+
+public enum SwipeDirection: String, Sendable, CaseIterable {
+    case left, right, up, down
+}
+
+/// Turns timestamped gesture samples into discrete swipes: one direction per swipe, the
+/// moment the fingers have travelled far enough (design 4.2: one column per swipe).
+///
+/// Three-finger samples have no phase (spike 5), so:
+///  * a swipe **begins** on the first sample with exactly `fingers` touches;
+///  * it **ends** when the finger count changes, or when no sample arrives for `idleTimeout`
+///    (the next sample then starts a new swipe);
+///  * it **fires** once, when the average finger travel along one axis reaches `threshold`
+///    (in trackpad widths or heights), in the direction of the larger axis.
+///
+/// Travel is the average movement of the fingers seen in consecutive samples, matched by
+/// touch ID, as the spike measured it: so a finger landing or lifting doesn't count as a jump.
+public struct SwipeRecogniser: Sendable {
+    public var fingers: Int
+    public var threshold: Double
+    public var idleTimeout: TimeInterval
+
+    private var tracking = false
+    private var fired = false
+    private var lastTime: TimeInterval = 0
+    private var last: [Int: (x: Double, y: Double)] = [:]
+    /// Accumulated average finger travel since the swipe began.
+    public private(set) var travel: (x: Double, y: Double) = (0, 0)
+
+    /// Defaults from spike 5: a clear swipe covers 0.15–0.3 of the trackpad within 150 ms,
+    /// while jitter stays well under 0.1.
+    public init(fingers: Int = 3, threshold: Double = 0.12, idleTimeout: TimeInterval = 0.15) {
+        self.fingers = fingers
+        self.threshold = threshold
+        self.idleTimeout = idleTimeout
+    }
+
+    public var isTracking: Bool { tracking }
+
+    public mutating func reset() {
+        tracking = false
+        fired = false
+        last = [:]
+        travel = (0, 0)
+    }
+
+    /// Feeds one sample; returns a direction on the sample that completes a swipe.
+    public mutating func feed(_ sample: GestureSample) -> SwipeDirection? {
+        defer { lastTime = sample.time }
+        guard sample.fingers == fingers else {
+            reset()
+            return nil
+        }
+        let positions = Dictionary(sample.touches.map { ($0.id, (x: $0.x, y: $0.y)) }, uniquingKeysWith: { a, _ in a })
+        if !tracking || sample.time - lastTime > idleTimeout {
+            reset()
+            tracking = true
+            last = positions
+            return nil
+        }
+        var dx = 0.0, dy = 0.0, matched = 0
+        for (id, p) in positions {
+            guard let prev = last[id] else { continue }
+            dx += p.x - prev.x
+            dy += p.y - prev.y
+            matched += 1
+        }
+        last = positions
+        if matched > 0 {
+            travel.x += dx / Double(matched)
+            travel.y += dy / Double(matched)
+        }
+        guard !fired, max(abs(travel.x), abs(travel.y)) >= threshold else { return nil }
+        fired = true
+        if abs(travel.x) >= abs(travel.y) {
+            return travel.x < 0 ? .left : .right
+        }
+        return travel.y < 0 ? .down : .up
+    }
+}

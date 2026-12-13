@@ -11,6 +11,10 @@ public enum Log {
 }
 
 let log = Log.logger("teakit")
+let configLog = Log.logger("config")
+let inputLog = Log.logger("input")
+let ipcLog = Log.logger("ipc")
+let keybindLog = Log.logger("keybinds")
 
 /// Entry point shared by the three executables.
 ///
@@ -38,15 +42,21 @@ public enum TeaApp {
         let invokedAs = URL(fileURLWithPath: argv[0]).lastPathComponent
 
         guard cliArgs.isEmpty && invokedAs != spec.cliName else {
-            exit(CLI(app: spec).run(cliArgs))
+            // The modules only describe themselves here (config sections, commands); nothing
+            // is started.
+            let code = MainActor.assumeIsolated {
+                let modules = makeModules()
+                checkModules(modules, against: spec)
+                return CLI(app: spec, modules: modules).run(cliArgs)
+            }
+            exit(code)
         }
 
         MainActor.assumeIsolated {
             let modules = makeModules()
             // The executable's module list and AppSpec's table must agree, or the
             // no-double-running check would protect the wrong modules.
-            precondition(Set(modules.map(\.id)) == spec.modules,
-                         "\(spec.name): modules \(modules.map(\.id)) don't match AppSpec \(spec.modules.sorted())")
+            checkModules(modules, against: spec)
             let app = NSApplication.shared
             let delegate = AppDelegate(spec: spec, modules: modules)
             app.delegate = delegate

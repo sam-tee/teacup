@@ -1,18 +1,100 @@
-import Foundation
+import AppKit
 
 /// A feature set an app is built from (the window manager, the utilities). An executable target
 /// creates the modules it contains and hands them to `TeaApp.main`; that list is the only thing
 /// that differs between the three apps.
 ///
 /// Modules live on the main actor: the menubar, the socket handler and AppKit all run there,
-/// and anything slow (AX calls, the event tap) gets its own thread inside the module.
+/// and anything slow (AX calls, event taps) gets its own thread inside the module.
+///
+/// `init` must have no side effects: the CLI creates the modules just to read their
+/// `configSections` and `commands`, for `config check` (which nix runs at build time) and
+/// `help`.
 @MainActor
 public protocol TeaModule: AnyObject {
     var id: ModuleID { get }
     /// Shown in the menu and in `status`, e.g. "Window manager".
     var displayName: String { get }
+    /// The config sections this module owns and validates. Their names must be listed for
+    /// this module in `ModuleID.configSections`, so apps without it know to skip them.
+    var configSections: [ConfigSection] { get }
+    /// Top-level CLI commands, e.g. `wm`. Their names must be listed for this module in
+    /// `ModuleID.commands`, so apps without it can point to one that has it.
+    var commands: [ModuleCommand] { get }
+    /// Called with every config that comes into force: once before `start`, then after each
+    /// reload that passes. Register key bindings here; the registrar is turned into the input
+    /// centre's new table, swapped in whole once every module has had its turn.
+    func apply(_ config: TeaConfig, bindings: inout BindingRegistrar)
     /// Called once the app has passed its start-up checks.
-    func start()
+    func start(host: TeaHost)
     /// Called on quit. Must undo anything visible outside the app (parked windows, key mappings).
     func stop()
+    /// The module's section of the menubar menu, rebuilt each time the menu opens. TeaKit adds
+    /// the header.
+    func menuItems() -> [NSMenuItem]
+    /// Extra lines for `status`, e.g. `workspaces: 1 2 [3]`.
+    func statusLines() -> [String]
+}
+
+public extension TeaModule {
+    var configSections: [ConfigSection] { [] }
+    var commands: [ModuleCommand] { [] }
+    func apply(_ config: TeaConfig, bindings: inout BindingRegistrar) {}
+    func menuItems() -> [NSMenuItem] { [] }
+    func statusLines() -> [String] { [] }
+}
+
+/// A top-level CLI command a module adds, e.g. `wm` for `tea-wm wm focus left`. Runs on the
+/// main actor in the app; `args` excludes the command's own name.
+public struct ModuleCommand: Sendable {
+    public let name: String
+    /// One line for `help`.
+    public let summary: String
+    public let run: @MainActor @Sendable (_ args: [String]) async -> IPCResponse
+
+    public init(name: String, summary: String, run: @escaping @MainActor @Sendable ([String]) async -> IPCResponse) {
+        self.name = name
+        self.summary = summary
+        self.run = run
+    }
+}
+
+/// What TeaKit gives a module when it starts: the input centre to subscribe to gestures and
+/// scrolling, the warnings registry, and the config in force.
+@MainActor
+public final class TeaHost {
+    public let input: InputCentre
+    public let warnings: WarningCentre
+    private let store: ConfigStore
+
+    init(input: InputCentre, warnings: WarningCentre, store: ConfigStore) {
+        self.input = input
+        self.warnings = warnings
+        self.store = store
+    }
+
+    public var config: TeaConfig { store.config }
+}
+
+/// The module checks `TeaApp.main` and the CLI both make: the executable's modules must match
+/// AppSpec's table, and their sections and commands the static tables in `ModuleID`, or the
+/// no-double-running check and the "use another app" messages would be wrong.
+@MainActor
+func checkModules(_ modules: [TeaModule], against spec: AppSpec) {
+    precondition(Set(modules.map(\.id)) == spec.modules,
+                 "\(spec.name): modules \(modules.map(\.id)) don't match AppSpec \(spec.modules.sorted())")
+    for m in modules {
+        let sections = Set(m.configSections.map(\.name))
+        precondition(sections.isSubset(of: ModuleID.configSections[m.id] ?? []),
+                     "\(m.id): config sections \(sections.sorted()) aren't all in ModuleID.configSections")
+        precondition(m.configSections.allSatisfy { $0.module == m.id }, "\(m.id): a config section names another owner")
+        let commands = Set(m.commands.map(\.name))
+        precondition(commands.isSubset(of: ModuleID.commands[m.id] ?? []),
+                     "\(m.id): commands \(commands.sorted()) aren't all in ModuleID.commands")
+    }
+}
+
+@MainActor
+func configSchema(for spec: AppSpec, modules: [TeaModule]) -> ConfigSchema {
+    ConfigSchema(modules: spec.modules, sections: modules.flatMap(\.configSections))
 }
