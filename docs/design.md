@@ -224,17 +224,23 @@ The problem this solves: in Paneru and AeroSpace, a window that goes native full
 
 Option (b), switching native fullscreen off and filling the screen in the strip instead, is **rejected**: browser video fullscreen is built on native fullscreen, and turning it off makes the video shrink back.
 
-**Trial status.** A test in step 1 of the roadmap must confirm that:
-1. bringing the window forward via AX from the main Space reliably switches to its fullscreen Space;
-2. this works for **Helium video fullscreen**, not just the green button, including whether the window ID stays the same or Helium creates a new window;
-3. tea-wm notices both entering and leaving fullscreen.
+**Test results** (spike 3 in [spikes.md](spikes.md)):
 
-**Fallback** if 1 or 2 fails: drop the empty slot but keep the window listed as "fullscreen on workspace N". Focusing that entry, or a `teacup wm focus-fullscreen` key, activates the app instead, which also switches Space. That still fixes the "lost window" problem.
+- **Helium video fullscreen** keeps the same window and ID.
+- **Bringing the window back** with `AXRaise` + `AXMain` + the app's `AXFrontmost` reliably switches to its fullscreen Space. `NSRunningApplication.activate()` was less reliable.
+- **Detecting fullscreen:** entering it fires no notification on the window, so teacup **re-reads `AXFullScreen`** whenever the app is activated or deactivated, its focused or main window changes, or the active Space changes.
+- **Still to check** when this is built (roadmap step 4): leaving fullscreen, and the green button.
+
+**Fallback,** only needed if leaving fullscreen can't be detected: keep the window listed as "fullscreen on workspace N", with `teacup wm focus-fullscreen` to bring it forward.
 
 ### 4.5 Other macOS window states
 
 - **Minimised and hidden (⌘H) windows** leave the strip and return to their old position when restored.
-- **Native tabs:** a tab group counts as one window. How AX reports background tabs isn't verified yet. Paneru moves the whole group, and AeroSpace has known trouble here, so step 1 includes a test with Finder tabs.
+- **Native tabs:** a tab group is one column. Each tab is a separate window with its own ID, AX lists only the selected tab, and switching tabs fires only `AXMainWindowChanged` with the new tab's ID (spike 4). So:
+  - the column keeps a set of IDs;
+  - a main window teacup hasn't seen before, with the same frame as a known group's window, counts as that group's tab;
+  - teacup re-reads `AXWindows` on each main or focused window change, so a dragged-out tab, which fires no `AXWindowCreated`, gets its own column.
+- **Only `AXStandardWindow`s are managed.** Transient helper windows (`AXUnknown` fullscreen transitions, "press Esc" bubbles, `AXHelpTag` tooltips, drag images) are ignored.
 - **Sleep and wake, display changes:** tea-wm re-reads the screens and re-applies the layout.
 
 ### 4.6 Multiple monitors (later)
