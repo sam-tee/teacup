@@ -140,3 +140,46 @@ import Testing
         #expect(second.sorted.map(\.id) == ["b"])
     }
 }
+
+/// Modifier sets that are sent rather than listened for, such as `[caps_lock] hold`.
+@Suite struct SentModifierTests {
+    let ctrlCmd: KeyCombo.Modifiers = [.control, .command]
+
+    @Test func superMeansTheDefinedModifiers() throws {
+        #expect(try KeyCombo.parseModifiers("super", superModifiers: ctrlCmd).get() == ctrlCmd)
+        #expect(try KeyCombo.parseModifiers("super-shift", superModifiers: ctrlCmd).get() == [.control, .command, .shift])
+        #expect(try KeyCombo.parseModifiers("ctrl-cmd-opt", superModifiers: ctrlCmd).get() == [.control, .command, .option])
+    }
+
+    @Test func rejectsKeysAndNothing() {
+        #expect(throws: KeyCombo.ParseError.self) { try KeyCombo.parseModifiers("ctrl-v", superModifiers: ctrlCmd).get() }
+        #expect(throws: KeyCombo.ParseError.self) { try KeyCombo.parseModifiers("", superModifiers: ctrlCmd).get() }
+        guard case .failure(let e) = KeyCombo.parseModifiers("ctrl+cmd", superModifiers: ctrlCmd) else {
+            Issue.record("ctrl+cmd parsed")
+            return
+        }
+        #expect(e.message == "'ctrl+cmd': join keys with '-', e.g. 'ctrl-cmd'")
+    }
+
+    @Test func readerResolvesSuperFromKeys() throws {
+        let schema = ConfigSchema(modules: [], sections: [
+            ConfigSection(name: "t", module: nil, defaults: "") { r in r.modifiersValue("hold") ?? [] },
+        ])
+        let r = schema.parse("[keys]\nsuper = \"ctrl-cmd\"\n[t]\nhold = \"super\"\n")
+        #expect(r.problems == [])
+        #expect(r.config?.section("t", as: KeyCombo.Modifiers.self) == ctrlCmd)
+    }
+}
+
+@Suite struct ScrollDeltaTests {
+    @Test func reversingFlipsAllThreeDeltas() {
+        let d = ScrollDeltas(lines: 2, fixedPoint: 1.5, points: -12)
+        #expect(d.reversed == ScrollDeltas(lines: -2, fixedPoint: -1.5, points: 12))
+        #expect(d.reversed.reversed == d)
+    }
+
+    @Test func flipsCombine() {
+        #expect(ScrollFlip.both == [.vertical, .horizontal])
+        #expect(!ScrollFlip([]).contains(.vertical))
+    }
+}

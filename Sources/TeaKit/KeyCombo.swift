@@ -159,6 +159,26 @@ public struct KeyCombo: Hashable, Sendable, CustomStringConvertible {
         return .success(mods)
     }
 
+    /// A modifier set that may use `super`, as a setting that *sends* modifiers is written
+    /// (`[caps_lock] hold = "super"`): `super`, `super-shift` or `ctrl-alt-cmd`.
+    public static func parseModifiers(_ text: String, superModifiers: Modifiers) -> Result<Modifiers, ParseError> {
+        if let e = plusError(text) { return .failure(e) }
+        var mods: Modifiers = []
+        let parts = text.lowercased().split(separator: "-", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        for p in parts where !(p.isEmpty && parts.count == 1) {
+            if p == "super" {
+                mods.formUnion(superModifiers)
+            } else if let m = modifier(p) {
+                mods.insert(m)
+            } else {
+                return .failure(ParseError(message: "'\(text)': unknown modifier '\(p)' (expected super, ctrl, alt, shift or cmd)"))
+            }
+        }
+        if mods.isEmpty { return .failure(ParseError(message: "'\(text)': needs at least one modifier")) }
+        return .success(mods)
+    }
+
     static func isFunctionKey(_ name: String) -> Bool {
         name.hasPrefix("f") && name.count > 1 && Int(name.dropFirst()) != nil
     }

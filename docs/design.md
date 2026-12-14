@@ -9,7 +9,7 @@ It replaces both Paneru/AeroSpace and mac-utils on `mba`. It is a personal daily
 
 This document records every decision made while designing it, with the reasoning. The build order is in [roadmap.md](roadmap.md).
 
-Status: **draft for review**. Nothing is implemented yet.
+Status: steps 1–4 of the [roadmap](roadmap.md) are built; step 5 (multiple monitors) is deferred; step 6 is under way, with its first batch (Caps Lock, reverse scroll, keyboard cleaner) built. Sections changed by what building found say so.
 
 ---
 
@@ -53,7 +53,11 @@ Teacup        executable: wires modules together; app when launched as an app, C
 - **Config:** one TOML file, `~/.config/teacup/config.toml`, with a section per module. It reloads live on save and is validated with `teacup config check`. An invalid file falls back to the last good config and the error is reported.
 - **Keys:** key-combo parsing, plus a **`super` alias** defined once (`[keys] super = "ctrl-cmd"`). Every binding can say `super-h`, and Caps Lock's hold can send `super`. The built-in default is `ctrl-alt-cmd`; your config sets `ctrl-cmd`.
 - **Input:** two event taps that every module registers with. A session-level tap on its own thread handles keys, mouse movement and clicks: its callback only matches the event and hands the action on, so typing never waits behind the main thread. A HID-level tap on the main run loop handles scrolling and gesture events, as Paneru's and AeroSwipe's do: it swallows a swipe's gesture and scroll events. The fingers themselves come from the trackpad (MultitouchSupport, 2.5), because touches decoded from gesture events stopped after sleep. It's rebuilt on every wake. Both re-enable themselves when macOS disables them for timeout, using mac-utils' self-healing approach. Carbon hotkeys aren't used: the taps are needed anyway for gestures, hover focus and modal bindings, and Accessibility is required anyway.
-  - Caps Lock tap-hold stays a separate HID-level tap inside `TeaUtils`. It has to run before the session tap so that the WM sees the modifiers Caps Lock adds.
+  - **Caps Lock tap-hold** stays a separate HID-level tap inside `TeaUtils`, on its own thread as in mac-utils. It has to run before the session tap so that the WM sees the modifiers Caps Lock adds. It adds them to scrolling too, so the WM's gesture tap is appended at the **tail** of the HID taps (step 6; it was at the head): every head-inserted HID tap, Caps Lock's in this app or in `TeaUtils.app`, runs before it, and Caps Lock + wheel is `super` + scroll. Without that, the order of two head-inserted taps is whichever was created last, and the WM's is rebuilt on every wake.
+  - **The Caps Lock → F18 mapping** (each keyboard's HID `UserKeyMapping`) is read through IOKit but written by `/usr/bin/hidutil property --set` (step 6, found in testing): on macOS 27 an app can't set it itself, because `IOHIDServiceClientSetProperty` needs the private `com.apple.private.hid.client.admin` entitlement and without it only logs in WindowServer, while hidutil carries Apple's own. Each keyboard is picked out for hidutil by its `VendorID`, `ProductID`, `LocationID`, `Transport` and its own `PrimaryUsagePage`/`PrimaryUsage` (the registry ID can't be matched on, and without the usage it would also hit the trackpad and other services of the same device); a write that would also change a keyboard that wants a different list is skipped. A write is never taken on trust: the lists are read again afterwards, the mapping is only claimed (and recorded for crash recovery) for keyboards that carry it, and if none does, `status` says `inactive (…)` with hidutil's output or "the keyboard mapping didn't take", and the 15 s check keeps trying. A removal that doesn't take keeps the record, so the next start tries again.
+  - **Reverse mouse scroll** has no tap of its own. TeaKit's session tap takes a **scroll rewriter** from one module, which says which axes of each scroll event to flip; TeaKit flips them. Being in the session tap, it runs after every HID tap, so the WM has already swallowed `super` + scroll and swipe scrolling, and only what passes is reversed. That holds whether the WM and the utilities share one app or not, which a rewriter in the HID gesture tap couldn't promise (two apps' HID taps run in creation order). It also keeps scrolling off the main thread, as mac-utils' own scroll thread did, and sees events a mouse driver posts at session level. The WM therefore always reads deltas as macOS made them, never reversed.
+  - **The keyboard cleaner** swallows every key, which the session tap must never do (spike 1). It's a mode of its own: a HID tap created when cleaning starts, at the head of the HID taps, and removed when it ends, with mac-utils' exits (both ⌘ keys held, the timeout, an Unlock button).
+  - **Order, then:** Caps Lock, the cleaner while it's on, the WM's gesture tap, then the session tap (bindings, then the scroll rewriter).
 - **`[keybinds]`:** shell-command bindings, for example `super-enter = "open -a Ghostty"`. These live in TeaKit, not TeaUtils, because they're useful with either module.
 - **IPC and CLI:** a Unix socket at `$XDG_STATE_HOME/teacup/ctl.sock`. The same binary runs as the CLI client.
 - **Menubar host:** modules contribute menu sections. Your menu bar is hidden (`_HIHideMenuBar`), so the menu is secondary. Anything important is also available from `teacup status`.
@@ -200,7 +204,7 @@ Your config changes the workspace keys to `ctrl-1…9` and `ctrl-shift-1…9`.
 - **Gestures:**
   - **Three-finger horizontal swipe:** moves focus **one column per swipe**, using Paneru's natural direction: fingers left focus the column to the **right**. `direction = "reversed"` flips it.
   - **Three-finger vertical swipe:** up goes to the **next** workspace, down to the previous one.
-  - **Mouse:** `super` + scroll wheel does the same for a mouse.
+  - **Mouse:** `super` + scroll wheel does the same for a mouse. Its direction follows macOS's Natural scrolling setting and isn't changed by reverse mouse scroll (2.2).
 - **Next and previous workspace** (from swipes or keys) **skip empty workspaces and stop at the ends** rather than wrapping. *Settled by default, not explicitly confirmed.* Both are configurable.
 - **Recognising a swipe** (found in the first test day): three-finger gesture events have no phase, and once macOS turns the swipe into scrolling, events with no touches arrive between them. The recogniser skips other finger counts rather than ending the swipe on them, and a swipe ends when three-finger events stop for 150 ms. That scrolling also reaches the app under the pointer, so the tap swallows any scroll gesture that begins within 100 ms of a three-finger event, through to the end of its momentum. The gesture events themselves pass through. Touches are read on the main thread with `NSEvent.allTouches()`, leaving out resting fingers, as the spike and AeroSwipe do: read on the tap's own thread, no three-finger touches came through at all. `status` shows the finger counts it saw and the swipes it recognised.
 - **Requirement:** macOS's own three-finger swipes must be off. They already are in dendrix (`TrackpadThreeFinger*SwipeGesture = 0`), and tea-wm warns if they're on.
@@ -338,6 +342,13 @@ search_mode = "fuzzy"
 enabled = true
 tap = "escape"
 hold = "super"
+
+[scroll]
+reverse_mouse = true
+
+[cleaner]
+timeout = 60
+exit_hold = 2
 ```
 
 The nix-darwin module (`services.teacup`) gives every key a typed option with the app's default, checks the generated file at build time with `teacup config check`, and runs the signed install on activation, as mac-utils does.
@@ -379,6 +390,15 @@ Until the utilities are rebuilt (roadmap step 6), **`TeaWM.app`** runs **next to
 - **Launcher keys:** `super-enter/e/b/t/z` stay in mac-utils until step 6, and teacup's `[keybinds]` stays empty in your config, so nothing fires twice. They move over together with the utilities.
 - **Switching over:** once `TeaUtils.app` matches mac-utils, you can either keep the split pair (`TeaWM.app` + `TeaUtils.app`) or move to the combined `Teacup.app`. The config is the same file either way.
 - **Hotkeys:** teacup's WM bindings (`super-h`, `ctrl-1` and so on) don't overlap with mac-utils' (`ctrl-shift-v`, launchers).
+
+**The utilities never run next to mac-utils** (added in step 6). The two would fight over the same things: both map Caps Lock to F18 with the identical `UserKeyMapping` entry, so the HID property can't say whose it is, and both reverse the wheel, which cancels out. So `TeaUtils` refuses to start any utility while a `MacUtils` process runs, as the WM does next to Paneru (4.10):
+
+- **Checked** at start, when an app launches or quits (mac-utils is an app, so NSWorkspace announces it), and every 5 s; the utilities start within 5 s of mac-utils quitting.
+- **Reported** in `status`, the menu and a one-off notification.
+- **The Caps Lock mapping is left alone** while the guard holds: nothing writes it at start, at quit or from the record a crash left. If mac-utils starts while teacup's Caps Lock is on, teacup stops its tap and forgets the mapping *without* removing it: mac-utils has already taken over the same entry (its add saw nothing to change), and removing it would break mac-utils' Caps Lock. mac-utils then removes it when it quits.
+- **Not guarded:** the window manager, which has lived next to mac-utils since step 3.
+
+**The switch-over** (step 6, last batch) is yours to apply in dendrix: drop `services.mac-utils`, turn on `services.teacup.utils`, and move the launcher keys into `[keybinds]`. Until then, testing the utilities means stopping mac-utils first ([testing-stage-6.md](testing-stage-6.md)). `remapCapsLockToEscape` in dendrix can stay: teacup puts its Caps Lock → Escape back when its own mapping comes off, and re-applies F18 within 15 s if an activation overwrites it.
 
 ## 8. Back burner
 

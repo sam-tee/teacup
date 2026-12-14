@@ -44,6 +44,11 @@ public struct GestureMapper {
     /// `super` + scroll: one notch of a wheel, or one scroll gesture, is one step. Horizontal
     /// moves focus, vertical switches workspace, in the same sense as swipes (content moving
     /// left, as fingers moving left under natural scrolling, focuses right).
+    ///
+    /// The deltas are always as macOS made them, never reversed by the utilities' reverse
+    /// mouse scroll: that runs on the session tap, after the HID tap that reads and swallows
+    /// these, whichever apps the two modules run in (design 2.2). So a wheel's direction here
+    /// follows macOS's Natural scrolling setting only.
     public mutating func scroll(_ s: ScrollSample) -> Command? {
         guard s.modifiers == superModifiers else {
             resetScroll()

@@ -9,7 +9,7 @@ super = "ctrl-cmd"         # as the real config sets it (design 2.2)
 
 [keybinds]
 # Safe, observable test keys. Nothing mac-utils binds (ctrl-shift-v, ctrl-cmd-p,
-# ctrl-cmd-enter/e/b/t/z), so the two can run side by side.
+# ctrl-cmd-enter/e/b/t/z), so TeaWM Dev can run next to it. The utilities bind no keys.
 #
 # The dev script sets XDG_STATE_HOME to the checkout's .cache/, and keybinds run with the
 # app's environment, so this lands in .cache/keybind-fired. ($PWD would be your home
@@ -73,7 +73,18 @@ workspace = 4
 bundle = "com.spotify.client"
 workspace = 5
 
-# [caps_lock]
-# enabled = true
-# tap = "escape"
-# hold = "super"
+# The utilities (roadmap step 6), as dendrix sets them for mac-utils. Only for a dev app with
+# the utilities in it (`.#dev-utils`, `.#dev`), and only with mac-utils stopped: next to it
+# they stay off (docs/testing-stage-6.md). TeaWM Dev skips these sections.
+[caps_lock]
+enabled = true
+tap = "escape"
+hold = "super"             # ctrl-cmd, from [keys]
+timeout_ms = 200
+
+[scroll]
+reverse_mouse = true       # mac-utils' default, which you never switched off
+
+[cleaner]
+timeout = 60
+exit_hold = 2

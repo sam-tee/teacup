@@ -232,6 +232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Open Config", #selector(openConfig)))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit \(displayName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        SwitchMenuItemView.alignTitles(in: menu)
     }
 
     private func item(_ title: String, _ action: Selector) -> NSMenuItem {

@@ -27,6 +27,9 @@ forbid() {
 # permissions and stops macOS types leaking into the model.
 forbid TeaWMCore 'AppKit|Cocoa|ApplicationServices|Carbon|SwiftUI|TeaKit|TeaWM|TeaUtils' \
   "must stay pure (no UI, Accessibility or teacup modules)"
+# The utilities' pure core, the same rule: it's tested without permissions or a window server.
+forbid TeaUtilsCore 'AppKit|Cocoa|ApplicationServices|Carbon|IOKit|SwiftUI|TeaKit|TeaWM|TeaWMCore|TeaUtils' \
+  "must stay pure (no UI, event taps, HID or teacup modules)"
 # The two feature sets only meet in an executable.
 forbid TeaWM 'TeaUtils' "must not depend on TeaUtils"
 forbid TeaUtils 'TeaWM|TeaWMCore' "must not depend on TeaWM"

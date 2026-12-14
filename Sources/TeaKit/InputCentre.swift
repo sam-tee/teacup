@@ -3,20 +3,29 @@ import ApplicationServices
 import os
 
 /// The event taps every module registers with (design 2.2). Two of them:
-///  * a **session-level tap on its own thread** for key bindings and (for subscribers that
-///    ask) pointer moves and clicks, so typing never waits behind the main thread;
+///  * a **session-level tap on its own thread** for key bindings, (for subscribers that ask)
+///    pointer moves and clicks, and the scroll rewriter (reverse mouse scroll), so typing and
+///    scrolling never wait behind the main thread;
 ///  * a **HID-level tap on the main run loop** for trackpad gestures and scrolling, as Paneru
 ///    and AeroSwipe have theirs. Touches are read with `NSEvent(cgEvent:)` inside its callback.
 ///    Read on the session tap's thread they never came through; read later from a copy, on the
 ///    main thread, they did until the Mac slept, and then every gesture decoded with no
-///    fingers (step 4 test). It's rebuilt on every wake.
+///    fingers (step 4 test). It's rebuilt on every wake. It's appended at the tail of the HID
+///    taps, so every other HID tap has run first: Caps Lock's (TeaUtils, in this app or
+///    another) has added its hold modifiers, and `super` + scroll sees them.
+///
+/// Order, whichever apps the modules run in: HID taps (Caps Lock, then the WM swallowing
+/// swipe scrolling and `super` + scroll), then the session tap (key bindings, then the scroll
+/// rewriter). So the WM always sees a scroll's deltas as macOS made them, never reversed, and
+/// only what it lets through gets reversed.
 ///
 /// Rules the tap keeps, because it sits in front of every app:
 ///  * **Swallow only teacup's own keys.** Spike 1 found that a session tap that swallows an
 ///    event stops it before Carbon hotkeys are matched, so anything else it held back would
 ///    silently break other apps' hotkeys (mac-utils' launchers among them). A key event is
 ///    swallowed only if its keyDown matched a registered binding; that keyDown's keyUp goes
-///    with it. Everything else, flagsChanged included, passes through untouched.
+///    with it. Everything else, flagsChanged included, passes through, and untouched apart
+///    from the scroll events a scroll rewriter flips.
 ///  * **Never do work in the callback.** It runs on its own thread, matches with one
 ///    dictionary lookup, and hands actions and samples to the main actor.
 ///  * **Heal itself.** macOS disables a tap that is slow or that it distrusts; the callback
@@ -83,6 +92,16 @@ public final class InputCentre {
     func setBindings(_ table: BindingTable) {
         shared.update { $0.table = table }
     }
+
+    /// Lets a module flip scroll events before apps see them (reverse mouse scroll); nil
+    /// removes it. One at a time: the last one set wins. It runs on the session tap's thread
+    /// for every scroll event, after every HID tap (so after the WM has swallowed what it
+    /// wanted), and must be quick: no locks held long, no main-thread work.
+    public func setScrollRewriter(_ rewriter: ScrollRewriter?) {
+        shared.update { $0.scrollRewriter = rewriter }
+    }
+
+    public var hasScrollRewriter: Bool { shared.snapshot.scrollRewriter != nil }
 
     /// Delivers every gesture and scroll sample to `handler` on the main actor, until
     /// `unsubscribe(id:)`. `swallow` says which of them other apps must not see; it's fixed
@@ -209,7 +228,9 @@ public final class InputCentre {
 
     private func installGestureTap() -> Bool {
         let mask = (CGEventMask(1) << CGEventMask(CGEventType.scrollWheel.rawValue)) | (CGEventMask(1) << CGEventMask(Self.gestureType))
-        guard let port = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
+        // At the tail: see the type comment. Spike 5 and step 4 ran it at the head; nothing
+        // in it depends on going before other HID taps.
+        guard let port = CGEvent.tapCreate(tap: .cghidEventTap, place: .tailAppendEventTap, options: .defaultTap,
                                            eventsOfInterest: mask, callback: gestureTapCallback,
                                            userInfo: Unmanaged.passUnretained(self).toOpaque()),
             let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
@@ -500,6 +521,8 @@ final class TapShared: @unchecked Sendable {
         /// When the trackpad last had a swiping finger count down (seconds of uptime): the
         /// scrolling around it is the swipe's.
         var lastSwipeSample: TimeInterval = -.infinity
+        /// Flips scroll events on the session tap (reverse mouse scroll); nil leaves them alone.
+        var scrollRewriter: ScrollRewriter?
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: Snapshot())
@@ -521,11 +544,12 @@ private final class InputTap: @unchecked Sendable {
     }
 
     static let mask: CGEventMask = {
-        // Mouse moves and clicks are in the mask whether or not anyone wants them: the mask is
-        // fixed when the tap is created, and an unwanted one costs one lock read.
+        // Mouse moves, clicks and scrolling are in the mask whether or not anyone wants them:
+        // the mask is fixed when the tap is created, and an unwanted one costs one lock read.
         let types: [UInt32] = [CGEventType.keyDown.rawValue, CGEventType.keyUp.rawValue,
                                CGEventType.flagsChanged.rawValue,
-                               CGEventType.mouseMoved.rawValue, CGEventType.leftMouseDown.rawValue]
+                               CGEventType.mouseMoved.rawValue, CGEventType.leftMouseDown.rawValue,
+                               CGEventType.scrollWheel.rawValue]
         return types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << CGEventMask($1)) }
     }()
 
@@ -649,6 +673,25 @@ private final class InputTap: @unchecked Sendable {
             } else {
                 callbacks.deliver(.pointer(sample))
             }
+        case .scrollWheel:
+            // Never swallowed here: the WM's scroll handling is on the HID tap, before this.
+            guard let rewrite = shared.snapshot.scrollRewriter else { break }
+            let info = ScrollEventInfo(
+                scrollPhase: event.getIntegerValueField(.scrollWheelEventScrollPhase),
+                momentumPhase: event.getIntegerValueField(.scrollWheelEventMomentumPhase),
+                scrollCount: event.getIntegerValueField(.scrollWheelEventScrollCount),
+                continuous: event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0,
+                sourcePID: Int32(truncatingIfNeeded: event.getIntegerValueField(.eventSourceUnixProcessID))
+            )
+            let flip = rewrite(info)
+            if flip.contains(.vertical) {
+                event.flipScroll(lines: .scrollWheelEventDeltaAxis1, fixedPoint: .scrollWheelEventFixedPtDeltaAxis1,
+                                 points: .scrollWheelEventPointDeltaAxis1)
+            }
+            if flip.contains(.horizontal) {
+                event.flipScroll(lines: .scrollWheelEventDeltaAxis2, fixedPoint: .scrollWheelEventFixedPtDeltaAxis2,
+                                 points: .scrollWheelEventPointDeltaAxis2)
+            }
         default:
             break // flagsChanged: always passes
         }
@@ -694,6 +737,23 @@ private final class MoveThrottle: @unchecked Sendable {
             }
             if let latest { deliver(latest) }
         }
+    }
+}
+
+private extension CGEvent {
+    /// Flips one scroll axis, as mac-utils' ScrollReverser does. Read everything first, then
+    /// write the line delta before the others: setting it makes macOS recompute the
+    /// fixed-point and point deltas, so writing those last keeps the original (smooth) values
+    /// instead of the recomputed ones.
+    func flipScroll(lines: CGEventField, fixedPoint: CGEventField, points: CGEventField) {
+        let d = ScrollDeltas(lines: getIntegerValueField(lines),
+                             fixedPoint: getDoubleValueField(fixedPoint),
+                             points: getIntegerValueField(points))
+        guard d != ScrollDeltas(lines: 0, fixedPoint: 0, points: 0) else { return }
+        let r = d.reversed
+        setIntegerValueField(lines, value: r.lines)
+        setDoubleValueField(fixedPoint, value: r.fixedPoint)
+        setIntegerValueField(points, value: r.points)
     }
 }
 

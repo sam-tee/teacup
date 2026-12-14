@@ -318,6 +318,18 @@ public struct SectionReader: Sendable {
         return combo(s, key: key, requireModifier: requireModifier)
     }
 
+    /// A string value that is a set of modifiers to send, e.g. `hold = "super"`. `super` means
+    /// this section's `super`.
+    public mutating func modifiersValue(_ key: String) -> KeyCombo.Modifiers? {
+        guard let s = string(key) else { return nil }
+        switch KeyCombo.parseModifiers(s, superModifiers: superModifiers) {
+        case .success(let m): return m
+        case .failure(let e):
+            problem(key, e.message)
+            return nil
+        }
+    }
+
     /// Records that this config binds `combo`, so clashes with other sections and modules are
     /// found by `config check`, before anything is registered.
     public mutating func declareBinding(_ combo: KeyCombo, id: String) {

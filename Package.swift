@@ -20,8 +20,11 @@ let package = Package(
         .target(name: "TeaWMCore", swiftSettings: [.swiftLanguageMode(.v6)]),
         // The window manager's macOS layer. Must never depend on TeaUtils.
         .target(name: "TeaWM", dependencies: ["TeaKit", "TeaWMCore"]),
+        // The utilities' pure logic: Caps Lock tap-hold, key mapping edits, scroll sources, the
+        // cleaner's unlock. Foundation only, so it is tested without permissions.
+        .target(name: "TeaUtilsCore", swiftSettings: [.swiftLanguageMode(.v6)]),
         // The utilities from mac-utils. Must never depend on TeaWM.
-        .target(name: "TeaUtils", dependencies: ["TeaKit"]),
+        .target(name: "TeaUtils", dependencies: ["TeaKit", "TeaUtilsCore"]),
 
         // Three thin executables, one per app (design 2.4). Each only lists its modules.
         .executableTarget(name: "Teacup", dependencies: ["TeaKit", "TeaWM", "TeaUtils"]),
@@ -33,6 +36,8 @@ let package = Package(
         // The adapter's pure parts: the [wm] config section, bindings, gesture directions.
         // Nothing here touches AX or the window server, so it runs in the nix sandbox.
         .testTarget(name: "TeaWMTests", dependencies: ["TeaWM", "TeaKit", "TeaWMCore"]),
+        // The utilities' pure core and config sections. No event taps or HID writes.
+        .testTarget(name: "TeaUtilsTests", dependencies: ["TeaUtils", "TeaKit", "TeaUtilsCore"]),
     ],
     // Swift 5 mode outside the pure core: event tap and AX callbacks don't fit strict
     // concurrency checking well, as mac-utils found.

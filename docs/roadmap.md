@@ -82,6 +82,8 @@ Build `TeaWMCore` first, test-first. Then build the `TeaWM` adapter.
 
 ## 5. Multiple monitors
 
+**Deferred at your request:** there's no second monitor to test with. Not done; it comes back when one is to hand. Step 6 doesn't depend on it.
+
 - Global workspaces shown on one monitor each.
 - Optional pinning to a monitor.
 - `super-tab` and `super-shift-tab`.
@@ -90,16 +92,34 @@ Build `TeaWMCore` first, test-first. Then build the `TeaWM` adapter.
 
 ## 6. Utilities, then retire mac-utils
 
-Rebuild on TeaKit, one module at a time, copying from mac-utils where the code is good:
+Rebuild on TeaKit in `TeaUtils`, copying from mac-utils where the code is good, in three batches. Each ports the pure logic and its tests into `TeaUtilsCore`, replaces its free-form config sections with typed ones, and adds typed nix-darwin options. The utilities refuse to run while mac-utils does (design 7), so each batch is tested with mac-utils stopped.
 
-1. Caps Lock tap-hold (`hold = "super"`);
-2. reverse mouse scroll;
-3. clipboard history (SQLite, popup, fuzzy, regexp);
-4. colour picker;
-5. sleep suspend;
-6. keyboard cleaner.
+### 6a. Input utilities (built; hand-tested except reverse scroll, testing-stage-6 section 4)
 
-At the same time, move the launcher keybinds into teacup's `[keybinds]`. Then switch dendrix to `services.teacup` only, with the combined `Teacup.app` or the split pair as you prefer. Remove `services.mac-utils` and archive the mac-utils repo.
+- Caps Lock tap-hold (`hold = "super"`): its own HID tap, the F18 `UserKeyMapping` with the replaced mapping put back, crash recovery.
+- Reverse mouse scroll: a scroll rewriter in TeaKit's session tap, after the WM's swallowing.
+- Keyboard cleaner: its own HID tap while on, mac-utils' exits, an AppKit overlay.
+- The mac-utils guard, the menu's *Utilities* section, `status` lines, `caps-lock`, `scroll` and `clean` commands.
+- `[caps_lock]`, `[scroll]` and `[cleaner]`, typed, in `dev-config.toml`, the README and the nix-darwin module.
+
+**Done when:** every section of [testing-stage-6.md](testing-stage-6.md) passes with `TeaUtils Dev` next to `TeaWM Dev`. In particular: Caps Lock's hold drives `super` bindings and `super` + wheel, before and after a sleep; quitting and a crash both leave `hidutil property --get UserKeyMapping` as it was; and starting mac-utils turns the utilities off without breaking its Caps Lock.
+
+### 6b. Clipboard history
+
+- History (SQLite), the popup with exact, fuzzy and regexp search, pinning, ignore rules, and `clip …` (today a placeholder).
+- Its hotkey (`ctrl-shift-v` in your setup) as a TeaKit binding, checked for clashes.
+
+**Done when:** a working day on the clipboard history of `TeaUtils Dev` (with mac-utils stopped) loses nothing you'd have found in mac-utils', and the history migrates from mac-utils' database, or you decide to start afresh.
+
+### 6c. Colour picker, sleep suspend, launcher keybinds and the nix options
+
+- Colour picker (`colour …`, Screen Recording) and sleep suspend (`suspend …`).
+- The launcher keys (`super-enter/e/b/t/z`) move into `[keybinds]`.
+- The remaining typed nix-darwin options, so dendrix can set everything it sets for mac-utils today.
+
+**Done when:** `TeaUtils.app` does everything mac-utils does for you, and a dendrix config with `services.teacup` only builds and passes `config check`.
+
+**Then the switch is yours to apply:** in dendrix, enable `services.teacup` with both modules (the combined `Teacup.app`, or `split = true` for the pair), remove `services.mac-utils`, and archive the mac-utils repo.
 
 ## Back burner
 

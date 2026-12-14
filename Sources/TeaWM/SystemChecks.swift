@@ -1,5 +1,5 @@
 import AppKit
-import Darwin
+import TeaKit
 
 /// The macOS settings and neighbours the WM depends on (design 4.10), checked at start, on
 /// wake, after a config reload, when the menu's switch is used, and every 5 s (about 0.6 ms each: a process scan and three cached preference reads). Each
@@ -56,18 +56,6 @@ enum SystemChecks {
 
     /// Display names of the other window managers running now.
     static func otherWMs() -> [String] {
-        let count = proc_listallpids(nil, 0)
-        guard count > 0 else { return [] }
-        var pids = [pid_t](repeating: 0, count: Int(count) + 32)
-        let n = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
-        guard n > 0 else { return [] }
-        var found: Set<String> = []
-        var buf = [CChar](repeating: 0, count: 256)
-        for pid in pids.prefix(Int(n)) where pid > 0 && pid != getpid() {
-            guard proc_name(pid, &buf, UInt32(buf.count)) > 0 else { continue }
-            let name = String(cString: buf)
-            if otherWMNames.contains(name.lowercased()) { found.insert(name) }
-        }
-        return found.sorted()
+        RunningProcesses.named(Set(otherWMNames))
     }
 }

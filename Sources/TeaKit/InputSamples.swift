@@ -69,6 +69,59 @@ public struct ScrollSample: Equatable, Sendable {
     }
 }
 
+/// What a scroll rewriter (`InputCentre.setScrollRewriter`) is told about a scroll event: the
+/// fields that say where it came from. The deltas aren't included: it only decides which axes
+/// to flip, and TeaKit flips all three of their forms.
+public struct ScrollEventInfo: Equatable, Sendable {
+    /// CGScrollPhase and CGMomentumScrollPhase, raw; 0 for a mouse wheel.
+    public var scrollPhase: Int64
+    public var momentumPhase: Int64
+    /// The trackpad's scroll count; 0 for a wheel.
+    public var scrollCount: Int64
+    public var continuous: Bool
+    /// The process that posted the event, or 0 for the hardware.
+    public var sourcePID: Int32
+
+    public init(scrollPhase: Int64 = 0, momentumPhase: Int64 = 0, scrollCount: Int64 = 0,
+                continuous: Bool = false, sourcePID: Int32 = 0) {
+        self.scrollPhase = scrollPhase
+        self.momentumPhase = momentumPhase
+        self.scrollCount = scrollCount
+        self.continuous = continuous
+        self.sourcePID = sourcePID
+    }
+}
+
+/// Which axes of a scroll event to flip.
+public struct ScrollFlip: OptionSet, Sendable, Hashable {
+    public let rawValue: UInt8
+    public init(rawValue: UInt8) { self.rawValue = rawValue }
+    /// Up and down (axis 1).
+    public static let vertical = ScrollFlip(rawValue: 1 << 0)
+    /// Left and right (axis 2), including ⇧-scroll.
+    public static let horizontal = ScrollFlip(rawValue: 1 << 1)
+    public static let both: ScrollFlip = [.vertical, .horizontal]
+}
+
+/// Runs on the session tap's thread for every scroll event; see `InputCentre.setScrollRewriter`.
+public typealias ScrollRewriter = @Sendable (ScrollEventInfo) -> ScrollFlip
+
+/// The three representations of a scroll delta that a scroll event carries. Apps read
+/// different ones, so a flip has to negate all of them. From mac-utils.
+public struct ScrollDeltas: Equatable, Sendable {
+    public var lines: Int64
+    public var fixedPoint: Double
+    public var points: Int64
+
+    public init(lines: Int64, fixedPoint: Double, points: Int64) {
+        self.lines = lines
+        self.fixedPoint = fixedPoint
+        self.points = points
+    }
+
+    public var reversed: ScrollDeltas { .init(lines: -lines, fixedPoint: -fixedPoint, points: -points) }
+}
+
 /// The mouse pointer, for focus follows mouse and click-to-focus. Always passed through:
 /// other apps must see every move and click.
 public struct PointerSample: Equatable, Sendable {

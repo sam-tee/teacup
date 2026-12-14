@@ -5,7 +5,7 @@ A macOS menubar app made of two independent feature sets:
 - **tea-wm:** a scrolling tiling window manager, with niri-style columns on a horizontal strip and fixed numbered workspaces.
 - **utilities:** the tools from mac-utils: clipboard history, Caps Lock tap-hold, reverse mouse scroll, colour picker, sleep suspend and keyboard cleaner.
 
-**Status:** roadmap step 3. The window manager works on one monitor and is being hand-tested ([docs/testing.md](docs/testing.md)). The utilities module is still a stub. See [docs/design.md](docs/design.md) for what it will be and [docs/roadmap.md](docs/roadmap.md) for the order it's built in.
+**Status:** roadmap step 6, first batch. The window manager works on one monitor (steps 3 and 4; multiple monitors are deferred). The utilities have their input-level tools: Caps Lock tap-hold, reverse mouse scroll and the keyboard cleaner, to be hand-tested with [docs/testing-stage-6.md](docs/testing-stage-6.md). Clipboard history, the colour picker and sleep suspend come next. See [docs/design.md](docs/design.md) for the design and [docs/roadmap.md](docs/roadmap.md) for the order it's built in.
 
 ## The three apps
 
@@ -66,6 +66,9 @@ services.teacup = {
       bindings.ctrl-1 = "workspace 1";
       rules = [{ bundle = "com.mitchellh.ghostty"; layout = "tile"; workspace = 3; }];
     };
+    caps_lock = { enabled = true; tap = "escape"; hold = "super"; };
+    # scroll.reverse_mouse = true;
+    # cleaner = { timeout = 60; exit_hold = 2; };
   };
 };
 ```
@@ -73,7 +76,7 @@ services.teacup = {
 - **Which apps:** both modules on gives `Teacup.app`, and `split = true` gives the two separate apps. With one module off, you get that module's app.
 - **Install:** activation runs the signed install for each chosen app, as `user`, in their login session. Apps no longer chosen are quit first.
 - **CLI:** only the CLIs go on `PATH`.
-- **Settings:** typed options with the app's defaults for TeaKit's keys (`keys.super`, and `keybinds` as attrs of strings) and for the window manager: `wm.*`, `wm.swipe.*`, `wm.bindings` (attrs of command strings) and `wm.rules` (a list of submodules whose unset fields are left out of the TOML). The utilities' sections (`clipboard`, `caps_lock` and so on) are free-form attrs until that module is built.
+- **Settings:** typed options with the app's defaults for TeaKit's keys (`keys.super`, and `keybinds` as attrs of strings), for the window manager (`wm.*`, `wm.swipe.*`, `wm.bindings` as attrs of command strings, and `wm.rules`, a list of submodules whose unset fields are left out of the TOML) and for the utilities built so far (`caps_lock.*`, `scroll.reverse_mouse`, `cleaner.*`). The utilities still to come (`clipboard`, `colour`, `suspend`) are free-form attrs until they're built.
 - **Checked at build time:** the generated TOML is run through `<cli> config check` for each chosen app, so a bad combo, an unknown key or two bindings on the same keys fails `darwin-rebuild` rather than showing up later as a problem in the running app. `services.teacup.configFile` is the checked file.
 - **Reloading:** the config is a symlink into the store. Each rebuild swaps the link and the running apps reload it.
 
@@ -92,7 +95,7 @@ super-shift-b = 'open -na "Helium" --args --new-window'
 
 - **Combos** are AeroSpace-style: modifiers (`ctrl`, `alt`/`opt`, `shift`, `cmd`, `super`) and a key, joined by `-`. Key names include `a`–`z`, `0`–`9`, `f1`–`f20`, `enter`, `esc`, `tab`, `space`, `backspace`, `left`/`right`/`up`/`down`, `minus`, `equal`, `comma`, `period`, `slash`, `backslash`, `semicolon`, `quote`, `backtick`, `leftSquareBracket`, `pageUp`, `home`, `keypad1` and so on. Keys are physical positions (ANSI layout), whatever the keyboard layout. A binding needs a modifier unless it's a function key.
 - **`super`** is defined once, in `[keys]`, as any non-empty set of modifiers (default `ctrl-alt-cmd`). A combo can add others to it: `super-shift-1`.
-- **Module ownership:** TeaKit owns `[keys]` and `[keybinds]`; every other section belongs to a module, which validates it. An app skips the sections of modules it doesn't contain, so `TeaWM.app` doesn't judge `[clipboard]`. A section nobody owns, or an unknown key in a known one, is a problem. Until the modules are built, their sections accept anything.
+- **Module ownership:** TeaKit owns `[keys]` and `[keybinds]`; every other section belongs to a module, which validates it. An app skips the sections of modules it doesn't contain, so `TeaWM.app` doesn't judge `[caps_lock]`. A section nobody owns, or an unknown key in a known one, is a problem. Sections of utilities not built yet (`[clipboard]`, `[colour]`, `[suspend]`) accept anything.
 - **Problems** are: syntax errors, unknown sections and keys, wrong types, bad combos, and two bindings on the same keys (including `super-h` against `ctrl-cmd-h`, and across modules).
 - **Live reload:** the app watches the file, its directory and, if it's a symlink, the target and the target's directory, so in-place edits, editors that save by renaming, and nix-darwin swapping the link are all seen. `reload` forces it.
 - **A broken file keeps the last good config.** The problems are shown in `status`, in the menu, and as a notification, and nothing you had working stops working. Before any good config has been loaded (a first launch with a broken file), the valid parts are used with defaults for the rest, or plain defaults after a syntax error. A missing file is the defaults.
@@ -103,13 +106,16 @@ Each entry runs its command with `/bin/sh -c`, not waited for, in your home dire
 
 ## Input
 
-Each app has one session-level event tap, on its own thread, for key bindings, trackpad gestures and scrolling. Modules register with it.
+Each app has two event taps that modules register with (design 2.2): a session-level tap on its own thread for key bindings, the pointer and the scroll rewriter, and a HID-level tap on the main run loop for trackpad gestures and the scrolling the window manager swallows. The utilities add two HID taps of their own: Caps Lock's, and the keyboard cleaner's while it's on.
+
+- **Order:** HID taps first (Caps Lock adds its modifiers, then the WM's gesture tap, appended last, swallows swipe scrolling and `super` + scroll), then the session tap (key bindings, then reverse mouse scroll). So the WM sees Caps Lock's modifiers, and always sees scroll deltas as macOS made them, whether the WM and the utilities are in one app or two.
 
 - **Only teacup's own keys are swallowed.** A key event is held back only if its keyDown matches a registered binding, and then so is its keyUp (even if you let go of the modifiers first). Everything else passes through untouched. Spike 1 found that a swallowing tap stops events before Carbon hotkeys are matched, so anything more would break other apps' hotkeys, mac-utils' among them.
 - **Matching** looks up the keycode and the ctrl, alt, shift and cmd flags. Caps lock, fn and numeric-pad flags are ignored, so arrow keys and caps lock don't stop a binding matching.
 - **Actions** run on the main thread, never in the tap's callback.
 - **Self-healing:** when macOS disables the tap (for a timeout or user input), it's re-enabled at once. A check every 15 s, and after wake, catches a tap that died silently. `status` shows the counters: events, swallowed, re-enables.
 - **Gestures and scrolling** are handed to modules as plain samples (finger count, touch positions, scroll deltas and phases, modifiers). A module says up front which ones other apps shouldn't see. TeaKit also has a swipe recogniser for three-finger swipes, which the window manager uses.
+- **Scroll rewriter:** one module (the utilities) can flip scroll events' axes before apps see them. It runs on the session tap's thread, so scrolling never waits for the main thread, and TeaKit flips all three forms of each delta (lines, fixed-point, points).
 - **Pointer:** a module can also ask for mouse moves and left mouse-downs. They always pass through. Moves are throttled on the tap's thread to about 60 a second, always ending with the latest position. Clicks are delivered at once, in order with everything else, so a click reaches the window manager before the focus change it causes.
 
 ## Window manager
@@ -201,13 +207,88 @@ workspace = 3                  # home workspace, once per window
 
 The WM's section shows the current workspace and focused window, lists windows in native fullscreen (click to bring one back), and has *Rescue All Windows* and a *Window Manager On* switch. The switch lasts until the app quits and writes nothing; `[wm] enabled` is what persists. The menubar icon shows the current workspace number.
 
+## Utilities
+
+The tools from mac-utils, rebuilt on TeaKit. This first batch has the input-level ones; clipboard history, the colour picker and sleep suspend follow. The menu's *Utilities* section has a switch for Caps Lock and one for reverse scroll (for the session only; the config is what lasts) and *Keyboard Cleaner*.
+
+### Not next to mac-utils
+
+While mac-utils runs (process `MacUtils`), none of the utilities run, and `status`, the menu and a notification say so. Both would remap Caps Lock, with the same F18 entry, and both would reverse the wheel, which cancels out. teacup looks when an app launches or quits and every 5 s, and starts the utilities within 5 s of mac-utils quitting.
+
+- **The Caps Lock mapping is left alone** while mac-utils runs: not touched at start, at quit, or from a record a crash left. If mac-utils starts while teacup's Caps Lock is on, teacup stops its tap and leaves the mapping in place, because mac-utils has already taken over that same entry; taking it off would break mac-utils' Caps Lock.
+- The window manager doesn't mind mac-utils: `TeaWM.app` runs next to it, as it has since step 3.
+
+### Caps Lock tap-hold
+
+Off by default. With `[caps_lock] enabled = true`, Caps Lock becomes:
+
+- **Tap:** Esc (`tap`).
+- **Hold:** `super` (`hold`) for as long as it's held, so `super-h` and the rest work from Caps Lock.
+
+Holding it longer than `timeout_ms` (200) counts as a hold, and so does pressing any other key or mouse button first, so fast chords don't wait. Scrolling while it's held carries the modifiers too, as a real modifier key would, so Caps Lock + wheel is `super` + scroll. Caps Lock itself no longer toggles.
+
+How it works, as in mac-utils:
+
+1. Once its event tap is running, it maps Caps Lock to F18 on every keyboard: the HID `UserKeyMapping` property. Other mappings are kept. It's written by running `/usr/bin/hidutil property --set` for each keyboard, because from macOS 27 an app can't set it directly (it needs a private entitlement that hidutil has), and read back afterwards: if no keyboard took it, `status` says `inactive (…)` with the reason, and it keeps trying.
+2. A HID event tap on its own thread turns F18 into the tap key, or adds the hold modifiers to every key, click and scroll until release. It runs before the input centre's taps, so the window manager sees the modifiers.
+
+The mapping, in more detail:
+
+- **What it replaces comes back.** A Caps Lock mapping that was there before (nix-darwin's `remapCapsLockToEscape` puts Caps Lock → Escape on every keyboard) is remembered per keyboard and put back when teacup's comes off. mac-utils didn't do this.
+- **Comes off** when Caps Lock is switched off, from the config or the menu, and when the app quits. Only the entry teacup made is removed.
+- **Crashes:** the mapping outlives a crash, so it's recorded in `$XDG_STATE_HOME/<cli>/caps-lock.json`. The next start takes it over, or takes it off if Caps Lock is now off. Until then, Caps Lock does nothing.
+- **Kept on:** it's put back when a keyboard connects, after wake, and by a check every 15 s, which also catches nix-darwin's activation overwriting it. The same check retries a mapping that didn't take, and the log says when it's missing and can't be put back.
+- **Accessibility:** needed for the tap. Until it's granted, the mapping stays off (a crash's leftover is taken off too) and Caps Lock works normally. It's never prompted for.
+- **Seeing it:** `hidutil property --get UserKeyMapping` prints it in decimal: `HIDKeyboardModifierMappingSrc = 30064771129` (Caps Lock) with `HIDKeyboardModifierMappingDst = 30064771181` (F18). Escape is `30064771113`.
+
+Not handled: password fields with secure input on may not see the modifiers.
+
+### Reverse mouse scroll
+
+On by default (`[scroll] reverse_mouse`, as mac-utils was). Mouse wheels scroll the opposite way to macOS's *Natural scrolling* setting, and trackpads stay as they are, so you can keep natural scrolling on the trackpad and traditional scrolling on a mouse. Both axes are reversed, including ⇧-scroll.
+
+- **How it decides:** trackpads send gesture and momentum phases and a scroll count; a wheel doesn't, so events without them are reversed. Their line, fixed-point and pixel deltas are all negated, because apps read different ones. The "continuous" flag isn't used: high-resolution wheels set it.
+- **Logitech smooth scrolling:** Logitech Options and Options+ post phased events of their own. Events posted by their agents (`LogiMgrDaemon`, `logioptionsplus_agent`) count as a mouse and are reversed. Not tested here: no Logitech mouse.
+- **Not reversed:** the Magic Mouse, which sends phases like a trackpad.
+- **The window manager isn't affected:** reversing happens in the session tap, after the WM has taken `super` + scroll, so `super` + wheel goes the same way with it on or off.
+- **Menu and CLI:** the switch and `scroll on|off|toggle` override the config until the app quits.
+
+### Keyboard cleaner
+
+*Keyboard Cleaner* in the menu, or `clean [--timeout SECONDS]`, swallows every key, including modifiers and media and brightness keys, until you:
+
+- hold **both ⌘ keys** for `exit_hold` seconds (2);
+- click **Unlock** on screen (the mouse keeps working); or
+- wait for the timeout (`timeout`, 60 s; 5–600 s allowed).
+
+The timeout runs on its own, separate from the overlay, so the keyboard always comes back. Touch ID and the power key can't be blocked. It's a mode of its own with its own HID tap, created when cleaning starts and removed when it ends; the input centre's rule of swallowing only teacup's own keys doesn't apply to it. A held Caps Lock is let go first, so its modifiers can't stick. `clean` waits until it unlocks and prints how: `unlocked (keys)`, `(button)` or `(timeout)`.
+
+### Config
+
+```toml
+[caps_lock]
+enabled = false                # true to turn it on
+tap = "escape"                 # sent on tap; may have modifiers, e.g. "ctrl-space"
+hold = "super"                 # held while held: super, or modifiers such as "ctrl-alt-cmd"
+timeout_ms = 200
+
+[scroll]
+reverse_mouse = true
+
+[cleaner]
+timeout = 60                   # seconds, 5–600
+exit_hold = 2                  # seconds to hold both ⌘ keys
+```
+
+`hold = "super"` follows `[keys] super`, so with `super = "ctrl-cmd"` Caps Lock holds ⌃⌘. The utilities bind no keys, so nothing they do can clash with a binding.
+
 ## Warnings and notifications
 
 Problems with the config, and warnings such as missing Accessibility, are shown in `status` and in the menu. Because the menu bar may be hidden, each new one is also posted **once per launch** as a notification. Permission to post is asked for the first time there's something to post, not at launch. If it's refused, `status` and the menu still have everything.
 
 ## Permissions
 
-Each app needs **Accessibility** (System Settings › Privacy & Security › Accessibility). The window manager uses it to read and move windows and for its event tap; the utilities use it for event taps.
+Each app needs **Accessibility** (System Settings › Privacy & Security › Accessibility). The window manager uses it to read and move windows and for its event taps; the utilities use it for theirs (Caps Lock, reverse scroll through the input centre, the cleaner). Writing the Caps Lock mapping needs no permission of its own: `/usr/bin/hidutil` does it. Input Monitoring shouldn't be needed either: every tap here may change events, which Accessibility covers, and mac-utils' identical taps needed only Accessibility.
 
 - **Separate grants:** each app gets its own grant, and so does each dev build.
 - **Checking:** `status` reports whether it's granted, and the menu offers *Grant Accessibility…* until it is.
@@ -226,7 +307,7 @@ teacup config default         # the defaults as TOML
 teacup help
 ```
 
-`tea-wm` and `tea-utils` accept the same commands. Modules add their own (`wm …` below; `clip …` is a stub for now). A command for a module the app doesn't contain fails and names the app that has it: `tea-utils wm` says to use `teacup` or `tea-wm`.
+`tea-wm` and `tea-utils` accept the same commands. Modules add their own (`wm …` and the utilities' commands below; `clip …` is a stub for now). A command for a module the app doesn't contain fails and names the app that has it: `tea-utils wm` says to use `teacup` or `tea-wm`.
 
 ### `wm`
 
@@ -245,12 +326,22 @@ teacup wm help                 # every command
 
 Commands fail with a clear message when the app isn't running or the WM is off, and say why it's off (config, menu, another WM, Accessibility). A mistyped command suggests the nearest one.
 
+### Utilities
+
+```sh
+teacup caps-lock [on|off|toggle|status]   # Caps Lock tap-hold, until the app quits
+teacup scroll [on|off|toggle|status]      # reverse mouse scroll, until the app quits
+teacup clean [--timeout SECONDS]          # keyboard cleaner; waits until it unlocks
+```
+
+While mac-utils runs, they say so: the switches still record your choice for when it quits, and `clean` fails, pointing at `mac-utils clean`.
+
 - **`config` needs no running app:** it runs in the CLI. nix uses `config check` at build time. Each CLI checks the sections of the modules its app contains.
 
 - **One binary:** each app is a single binary. Launched as the app, it runs the menubar app. Called by its CLI name, or with any arguments, it's a thin client that sends argv to the running app over a Unix socket.
 - **Socket:** `$XDG_STATE_HOME/<cli>/ctl.sock` (default `~/.local/state/<cli>/ctl.sock`). Relative `XDG_*` values are ignored, as the spec says.
 - **`--config FILE`:** goes before the command, for the app and for `config check` and `config path`.
-- **Logs:** `/usr/bin/log stream --predicate 'subsystem == "party.samtee.TeaWM"'`. The subsystem is the bundle ID, so dev builds log under `….dev`. Categories: `config`, `input`, `ipc`, `keybinds`, `teakit`, `wm` and `ax`.
+- **Logs:** `/usr/bin/log stream --predicate 'subsystem == "party.samtee.TeaWM"'`. The subsystem is the bundle ID, so dev builds log under `….dev`. Categories: `config`, `input`, `ipc`, `keybinds`, `teakit`, `wm`, `ax` and `utils`.
 
 ## Development
 
@@ -274,7 +365,8 @@ nix run .#dev-utils                            # ... of TeaUtils.app
   - its socket and state live in the checkout's gitignored `.cache/`;
   - reach it with `XDG_STATE_HOME=$PWD/.cache nix run .#tea-wm -- status` from the repo root;
   - `dev-config.toml` sets `super = "ctrl-cmd"` and two test keybinds that mac-utils doesn't use: `super-shift-f12` appends the date to `.cache/keybind-fired` (keybinds get the app's `XDG_STATE_HOME`), and `super-shift-f11` writes to the log.
-  - Its `[wm]` sections are your real setup: presets `["1/2"]`, ctrl-1…9 and ctrl-shift-1…9, and the five home rules. A test checks it stays valid.
+  - Its `[wm]` sections are your real setup: presets `["1/2"]`, ctrl-1…9 and ctrl-shift-1…9, and the five home rules. So are its utilities' sections, as dendrix sets them for mac-utils: Caps Lock on (tap Esc, hold `super`), reverse scroll on. Tests check both stay valid.
+  - With mac-utils running, the utilities in a dev app stay off ([docs/testing-stage-6.md](docs/testing-stage-6.md) says how to stop it and start it again).
   - The saved layout is `.cache/tea-wm/wm-layout.json`.
 - **Hand-testing:** [docs/testing.md](docs/testing.md) is the checklist for changes to the macOS layer.
 - **Refuses to start:**
@@ -292,9 +384,10 @@ nix run .#dev-utils                            # ... of TeaUtils.app
   - `Private/`: the one private API, `_AXUIElementGetWindow`.
   - `WMHost`: owns the core on the main actor, turns AX events into inputs and applies the effects.
   - `WMModule`, `WMSettings`, `Gestures`, `SystemChecks`: the module, the `[wm]` config section, swipe and scroll directions, and the warnings.
-- `Sources/TeaUtils`: the utilities, a stub for now.
+- `Sources/TeaUtilsCore`: the utilities' pure logic: Caps Lock tap-hold, `UserKeyMapping` edits (keeping and restoring other mappings) and the `hidutil` calls that write them, the scroll source heuristic, the cleaner's unlock. Foundation only, unit-tested, ported from mac-utils' core.
+- `Sources/TeaUtils`: the utilities' macOS layer: the module (the mac-utils check, menu, status, CLI), the config sections, `CapsLock/` (engine tap, mapping, controller), `ScrollReverser` and `Cleaner/`.
 - `Sources/Teacup`, `Sources/TeaWMApp`, `Sources/TeaUtilsApp`: the three executables. Each only lists its modules.
-- `Tests/`: `TeaKitTests`, `TeaWMCoreTests`, and `TeaWMTests` for the adapter's pure parts (the config section, bindings, gesture directions).
+- `Tests/`: `TeaKitTests`, `TeaWMCoreTests`, `TeaWMTests` for the WM adapter's pure parts (the config section, bindings, gesture directions), and `TeaUtilsTests` for the utilities' core and config sections.
 - `spikes/`: throwaway test programs for roadmap step 1. See [docs/spikes.md](docs/spikes.md).
 
 ### Module boundaries
@@ -302,6 +395,6 @@ nix run .#dev-utils                            # ... of TeaUtils.app
 The boundaries in design 2.1 are enforced at build time.
 
 - **SwiftPM:** the nix build passes `--explicit-target-dependency-import-check error`. Importing a target that isn't a declared dependency fails, such as `TeaWM` importing `TeaUtils`.
-- **`scripts/check-imports.sh`:** catches what SwiftPM can't. It fails the build if `TeaWMCore` imports AppKit, ApplicationServices, Cocoa, Carbon or another teacup module, or if anything imports SwiftUI. It runs before every nix build.
+- **`scripts/check-imports.sh`:** catches what SwiftPM can't. It fails the build if `TeaWMCore` or `TeaUtilsCore` imports AppKit, ApplicationServices, Cocoa, Carbon (or, for `TeaUtilsCore`, IOKit) or another teacup module, or if anything imports SwiftUI. It runs before every nix build.
 
 The app icon is mac-utils' teacup. Its source is `Resources/AppIcon.icon`. `scripts/compile-icon.sh` uses Xcode's `actool` to rebuild `Resources/Assets.car` and `Resources/AppIcon.icns`. Commit all three, because the nix build can't run `actool`.

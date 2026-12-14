@@ -196,6 +196,69 @@
     };
   };
 
+  # The utilities built so far (roadmap step 6, first batch). Key names and defaults are
+  # mac-utils', except `hold`, which defaults to `super` (mac-utils' `ctrl-cmd-opt` is the
+  # built-in `super`).
+  capsLockType = types.submodule {
+    options = {
+      enabled = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Tap-hold Caps Lock: maps Caps Lock to F18 on every keyboard while the app runs and
+          turns it into `tap` or `hold`. Needs Accessibility. Caps Lock itself stops toggling.
+          Stays off while mac-utils runs.
+        '';
+      };
+      tap = mkOption {
+        type = types.str;
+        default = "escape";
+        example = "ctrl-space";
+        description = "Key sent when Caps Lock is tapped, optionally with modifiers.";
+      };
+      hold = mkOption {
+        type = types.str;
+        default = "super";
+        example = "ctrl-alt-cmd";
+        description = "Modifiers held while Caps Lock is held: `super` (as `keys.super` defines it), or any of ctrl, alt (opt), shift and cmd joined by `-`.";
+      };
+      timeout_ms = mkOption {
+        type = types.ints.between 10 5000;
+        default = 200;
+        description = ''
+          Holding Caps Lock longer than this counts as a hold. Pressing another key first
+          counts as a hold straight away.
+        '';
+      };
+    };
+  };
+
+  scrollType = types.submodule {
+    options.reverse_mouse = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Mouse wheels scroll the opposite way to macOS's Natural scrolling setting; trackpads and
+        the Magic Mouse are left alone. The menu's switch overrides it until the app quits.
+      '';
+    };
+  };
+
+  cleanerType = types.submodule {
+    options = {
+      timeout = mkOption {
+        type = types.ints.between 5 600;
+        default = 60;
+        description = "Seconds until the keyboard cleaner unlocks on its own.";
+      };
+      exit_hold = mkOption {
+        type = types.numbers.between 0.5 30;
+        default = 2;
+        description = "Seconds to hold both ⌘ keys to unlock the keyboard cleaner.";
+      };
+    };
+  };
+
   # Fails the rebuild on anything the app would report as a problem (a bad combo, an unknown
   # key, two bindings on the same keys), as mac-utils' module does. Each chosen app checks
   # it, since each reads the sections of the modules it contains. The CLI needs no running
@@ -233,7 +296,7 @@ in {
     utils.enable = mkOption {
       type = types.bool;
       default = true;
-      description = "Run the utilities (TeaUtils): clipboard history, Caps Lock tap-hold and the rest.";
+      description = "Run the utilities (TeaUtils): Caps Lock tap-hold, reverse mouse scroll, the keyboard cleaner, and later clipboard history and the rest.";
     };
 
     split = mkOption {
@@ -289,15 +352,19 @@ in {
             bindings.ctrl-1 = "workspace 1";
             rules = [{bundle = "com.mitchellh.ghostty"; layout = "tile"; workspace = 3;}];
           };
+          caps_lock = {
+            enabled = true;
+            hold = "super";
+          };
         }
       '';
       description = ''
         Written as TOML to `~/.config/teacup/config.toml` (a symlink into the store), shared by
         all three apps, which reload it on every rebuild. Option names match the TOML keys.
-        TeaKit's sections and `wm` are typed; the utilities' sections (`clipboard`,
-        `caps_lock` and so on) are free-form until that module is built. Either way the
-        generated file is checked with `config check` at build time, so a bad combo or an
-        invalid regular expression fails the rebuild.
+        TeaKit's sections, `wm`, `caps_lock`, `scroll` and `cleaner` are typed; the
+        utilities still to come (`clipboard`, `colour`, `suspend`) are free-form until they're
+        built. Either way the generated file is checked with `config check` at build time, so
+        a bad combo or an invalid regular expression fails the rebuild.
       '';
       type = types.submodule {
         freeformType = toml.type;
@@ -316,6 +383,21 @@ in {
             type = wmType;
             default = {};
             description = "The window manager (`[wm]`, `[wm.swipe]`, `[wm.bindings]`, `[[wm.rules]]`).";
+          };
+          caps_lock = mkOption {
+            type = capsLockType;
+            default = {};
+            description = "Caps Lock tap-hold (`[caps_lock]`).";
+          };
+          scroll = mkOption {
+            type = scrollType;
+            default = {};
+            description = "Reverse mouse scroll (`[scroll]`).";
+          };
+          cleaner = mkOption {
+            type = cleanerType;
+            default = {};
+            description = "The keyboard cleaner (`[cleaner]`).";
           };
           keybinds = mkOption {
             type = types.attrsOf types.str;
