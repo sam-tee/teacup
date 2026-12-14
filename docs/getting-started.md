@@ -126,6 +126,6 @@ This shows what's running, whether Accessibility is granted, your config and any
 
 1. `teacup quit`. Every window comes back on screen, and Caps Lock goes back to normal.
 2. Delete `~/Applications/Teacup.app` (or TeaWM.app, TeaUtils.app) and `~/.local/bin/teacup` (or `tea-wm`, `tea-utils`).
-3. Optionally delete your config in `~/.config/teacup/`, the clipboard history in `~/.local/share/teacup/`, and the state in `~/.local/state/teacup/`.
+3. Optionally delete your config in `~/.config/teacup/`, the clipboard history in `~/.local/share/teacup/`, and the state in `~/.local/state/teacup/` (or `tea-wm`, `tea-utils`). These are the defaults; see [Files and directories](configuration.md#files-and-directories).
 
 With nix-darwin, see [Removing it](nix-darwin.md#removing-it).

@@ -3,6 +3,7 @@
 teacup reads one TOML file. Every setting has a default, so the file is optional: with no file, you get the defaults. This page is the full reference.
 
 - [The config file](#the-config-file)
+- [Files and directories](#files-and-directories)
 - [Key combos](#key-combos)
 - [Keys](#keys) and [Keybinds](#keybinds)
 - Window manager: [settings](#window-manager), [swipes](#swipes), [keys](#window-manager-keys), [pinning to displays](#pinning-workspaces-to-displays), [rules](#window-rules)
@@ -45,6 +46,26 @@ enabled = true                  # tap for Esc, hold for super
 **A broken file keeps the last good config.** If a save has a mistake, the app keeps running on the config it had, and shows the problems in `teacup status`, in the menu and once as a notification. If the very first file it reads is broken, it uses the valid parts and defaults for the rest (or plain defaults after a syntax error).
 
 **What counts as a problem:** a syntax error, an unknown section or key, a value of the wrong type or out of range, a bad key combo, an invalid regular expression, or two bindings on the same keys.
+
+## Files and directories
+
+teacup follows the [XDG Base Directory](https://specifications.freedesktop.org/basedir-spec/latest/) convention, not `~/Library`, so everything sits where a dotfiles setup expects it. Each location uses its `XDG_…` variable if that is set to an absolute path, and the usual default if not.
+
+| What | Where (default) | Variable |
+| --- | --- | --- |
+| Config, shared by all three apps | `~/.config/teacup/config.toml` | `XDG_CONFIG_HOME` |
+| Clipboard history, shared by all three apps | `~/.local/share/teacup/clipboard/history.sqlite` | `XDG_DATA_HOME` |
+| State, one directory per app: `teacup`, `tea-wm` or `tea-utils` | `~/.local/state/<app>/` | `XDG_STATE_HOME` |
+
+The state directory holds:
+
+- `ctl.sock`, the socket the command line talks to;
+- `wm-layout.json`, the window layout, restored at the next start;
+- `caps-lock.json`, a note of the Caps Lock mapping, so a crash can't leave Caps Lock broken.
+
+The data and state directories are readable only by you. Logs don't go to a file; they go to the macOS log (see [Troubleshooting › Logs](troubleshooting.md#logs)). The apps themselves live in `~/Applications`, and the command-line tools in `~/.local/bin`.
+
+The app and its command line must agree on these variables. If you set `XDG_STATE_HOME` for one, set it for the other, or the command line won't find the app's socket.
 
 ## Key combos
 

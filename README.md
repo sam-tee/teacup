@@ -1,6 +1,6 @@
 # teacup
 
-teacup is a scrolling tiling window manager for macOS, with a handful of menu bar utilities. The window manager arranges your windows side by side in columns on a horizontal strip that scrolls, in the style of [niri](https://github.com/YaLTeR/niri): each new window gets a column of its own, the strip grows past the edge of the screen when they no longer fit, and you move along it with the keyboard or a three-finger swipe. The utilities cover the small jobs a Mac leaves out, such as clipboard history and a better Caps Lock. Everything is set in one TOML file, and it can be installed and configured with nix-darwin.
+teacup is a scrolling tiling window manager for macOS, with a handful of menu bar utilities. The window manager arranges your windows side by side in columns on a horizontal strip that scrolls, in the style of [niri](https://github.com/YaLTeR/niri): each new window gets a column of its own, the strip grows past the edge of the screen when they no longer fit, and you move along it with the keyboard or a three-finger swipe. The utilities cover the small jobs a Mac leaves out, such as clipboard history and a better Caps Lock. Everything is set in one TOML file, files live in the XDG directories (`~/.config`, `~/.local/share`, `~/.local/state`) rather than `~/Library`, and it can be installed and configured with nix-darwin.
 
 ## Features
 
@@ -59,7 +59,7 @@ The menu's *Grant Accessibility…* takes you there. teacup starts working withi
 - [Getting started](docs/getting-started.md): install, permissions and first steps
 - [Window manager](docs/window-manager.md): how it works, and every key
 - [Utilities](docs/utilities.md): clipboard history, Caps Lock, scrolling, cleaner, colour picker, sleep
-- [Configuration](docs/configuration.md): every setting
+- [Configuration](docs/configuration.md): every setting, and where teacup keeps its files
 - [Command line](docs/cli.md): `teacup`, `tea-wm` and `tea-utils`
 - [nix-darwin](docs/nix-darwin.md): the module and its options
 - [Troubleshooting](docs/troubleshooting.md): warnings, permissions, Caps Lock
