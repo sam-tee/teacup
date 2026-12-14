@@ -91,9 +91,11 @@ public final class TeaHost {
     private let store: ConfigStore
     private let rebuild: () -> Void
     private let setTitle: (String?) -> Void
+    private let setSteaming: (Bool) -> Void
 
     init(input: InputCentre, warnings: WarningCentre, store: ConfigStore, stateDirectory: URL, dataDirectory: URL,
-         rebuildBindings: @escaping () -> Void, setStatusTitle: @escaping (String?) -> Void) {
+         rebuildBindings: @escaping () -> Void, setStatusTitle: @escaping (String?) -> Void,
+         setStatusSteaming: @escaping (Bool) -> Void) {
         self.input = input
         self.warnings = warnings
         self.store = store
@@ -101,6 +103,7 @@ public final class TeaHost {
         self.dataDirectory = dataDirectory
         self.rebuild = rebuildBindings
         self.setTitle = setStatusTitle
+        self.setSteaming = setStatusSteaming
     }
 
     public var config: TeaConfig { store.config }
@@ -113,6 +116,10 @@ public final class TeaHost {
     /// Short text next to the menubar icon (the WM's workspace number), or nil for the icon
     /// alone. Last caller wins; only one module should use it.
     public func setStatusTitle(_ text: String?) { setTitle(text) }
+
+    /// Steam rising from the menubar cup (sleep suspend is on). Last caller wins; only one
+    /// module should use it.
+    public func setStatusSteaming(_ on: Bool) { setSteaming(on) }
 }
 
 /// The module checks `TeaApp.main` and the CLI both make: the executable's modules must match

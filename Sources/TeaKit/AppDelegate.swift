@@ -14,11 +14,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         input: input, warnings: warnings, store: store, stateDirectory: Paths.stateDir(for: spec),
         dataDirectory: Paths.dataDir(),
         rebuildBindings: { [weak self] in self?.rebuildBindings() },
-        setStatusTitle: { [weak self] in self?.setStatusTitle($0) }
+        setStatusTitle: { [weak self] in self?.setStatusTitle($0) },
+        setStatusSteaming: { [weak self] in self?.setStatusSteaming($0) }
     )
     private(set) lazy var notifier = Notifier(appName: displayName)
 
     private var statusItem: NSStatusItem?
+    private var statusSteaming = false
     private var server: IPCServer?
     private var signalSources: [DispatchSourceSignal] = []
     private var started = false
@@ -58,12 +60,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = StatusIcon.image(accessibilityDescription: displayName)
-        item.button?.toolTip = displayName
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
         statusItem = item
+        updateStatusIcon()
 
         do {
             try Paths.ensurePrivateDir(Paths.stateDir(for: spec))
@@ -152,6 +153,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.imagePosition = .imageOnly
             item.length = NSStatusItem.squareLength
         }
+    }
+
+    private func setStatusSteaming(_ on: Bool) {
+        guard on != statusSteaming else { return }
+        statusSteaming = on
+        updateStatusIcon()
+    }
+
+    private func updateStatusIcon() {
+        guard let button = statusItem?.button else { return }
+        let description = statusSteaming ? "\(displayName), sleep suspended" : displayName
+        button.image = StatusIcon.image(steaming: statusSteaming, accessibilityDescription: description)
+        button.toolTip = description
     }
 
     private func inputStateChanged() {
