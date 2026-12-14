@@ -97,7 +97,7 @@ import Testing
         #expect(c.followMovedWindow)
         #expect(c.skipEmpty && !c.wrap)
         #expect(c.parkingSliver == 1)
-        #expect(c.closeActivationWindow == 0.3)
+        #expect(c.closeActivationWindow == 0.3 && c.quitActivationWindow == 1.5)
         #expect(c.pictureInPictureRule)
         #expect(c.effectiveRules == [WMRule.pictureInPicture])
         #expect(c.problems().isEmpty)

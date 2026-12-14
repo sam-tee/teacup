@@ -36,6 +36,9 @@ public struct WMCore: Sendable {
     var lastSaved: WMSnapshot
     /// When a window last closed or was minimised on the current workspace (close rule, 4.3).
     var lastLossTime: TimeInterval?
+    /// Windows that appeared since then: the longer, no-input close rule never applies to
+    /// them, since an app opening a window and focusing it is no quitting app's doing.
+    var arrivedSinceLoss: Set<WindowID> = []
     var focusRequests: [FocusRequest] = []
     var hover: Hover?
     /// The window hover focused, while it keeps focus: partly visible, and left where it is
@@ -49,6 +52,10 @@ public struct WMCore: Sendable {
     var hasSynced = false
     /// Scratch for the input being handled.
     var step = Step()
+    /// Pointer moves, warps, ticks and title changes that changed nothing skip laying out
+    /// every window and building the snapshot (they arrive at up to 60 Hz). The effects are
+    /// the same either way; tests turn this off to check that.
+    public var skipsIdleWork = true
 
     struct FocusRequest: Sendable {
         var id: WindowID
@@ -72,6 +79,10 @@ public struct WMCore: Sendable {
         /// A command ran: if it moved the focused window, lazy mouse follows focus applies
         /// even though focus stayed put (a swap leaves the pointer over the neighbour).
         var followFocused = false
+        /// macOS's focus is already where it should be and must stay there: a window just went
+        /// native fullscreen with the `ignore` policy. Focusing, clearing focus, raising or
+        /// warping now would pull you back off its Space.
+        var keepMacOSFocus = false
     }
 
     /// - Parameters:
@@ -127,7 +138,7 @@ public struct WMCore: Sendable {
         case .tabSwitched(let f): tabSwitched(f, time: time)
         case .tabDetached(let f): tabDetached(f)
         case .frameReported(let id, let r, let requested): frameReported(id, r, requested: requested)
-        case .focusChanged(let id): externalFocus(id, time: time)
+        case .focusChanged(let id, let lastInput): externalFocus(id, lastInput: lastInput, time: time)
         case .pointerMoved(let p): pointerMoved(p, time: time)
         case .pointerWarped(let p):
             warpPoint = p
@@ -142,16 +153,38 @@ public struct WMCore: Sendable {
         case .command(let c): run(c, time: time)
         }
 
+        let offsetBefore = ws(currentWorkspace).viewOffset
+        scrollFocusedIntoView()
+        if skipsIdleWork, Self.isIdleKind(input), step.reason == nil, !step.refocus,
+           currentWorkspace == workspaceBefore, ws(currentWorkspace).viewOffset == offsetBefore {
+            // Nothing that frames or the snapshot depend on changed: the handlers of these
+            // inputs touch only the hover state, unless they focus a window, which sets a
+            // reason. After every full `finish`, `sent` equals the targets and `lastSaved` the
+            // snapshot, so the full tail would find no difference either.
+            return step.tick.map { [.requestTick(at: $0)] } ?? []
+        }
         return finish(focusBefore: focusBefore, workspaceBefore: workspaceBefore, time: time)
     }
 
-    private mutating func finish(focusBefore: WindowID?, workspaceBefore: Int, time: TimeInterval) -> [Effect] {
-        // Scroll the focused column into view (3.1). Idempotent when it's already visible, and
-        // partly visible columns that aren't focused are never touched.
+    /// Inputs that usually change nothing but the hover state or a title.
+    private static func isIdleKind(_ input: Input) -> Bool {
+        switch input {
+        case .pointerMoved, .pointerWarped, .tick, .titleChanged: true
+        default: false
+        }
+    }
+
+    /// Scrolls the focused column into view (3.1). Idempotent when it's already visible, and
+    /// partly visible columns that aren't focused are never touched. Not after hover focus,
+    /// nor while hover holds a partly visible column (3.3).
+    private mutating func scrollFocusedIntoView() {
         if hoverHeld != focusedWindow { hoverHeld = nil }
         if !step.noScroll, let f = focusedWindow, f != hoverHeld, case .tiled(let n, let c, _)? = locate(f), n == currentWorkspace {
             ensureVisible(workspace: n, column: c)
         }
+    }
+
+    private mutating func finish(focusBefore: WindowID?, workspaceBefore: Int, time: TimeInterval) -> [Effect] {
 
         var effects: [Effect] = []
         let targets = targetFrames
@@ -174,7 +207,10 @@ public struct WMCore: Sendable {
         var warp: Effect?
         // A workspace switch re-focuses even an unchanged window (one you moved and followed,
         // or a sticky one): it's somewhere else now.
-        if focusAfter != focusBefore || step.refocus || currentWorkspace != workspaceBefore {
+        if step.keepMacOSFocus {
+            // The model's focus moved on, but macOS's stays on the fullscreen window.
+            if focusAfter != focusBefore { hover = nil }
+        } else if focusAfter != focusBefore || step.refocus || currentWorkspace != workspaceBefore {
             let reason = step.reason ?? .command
             if let f = focusAfter {
                 let fullscreen = windows[f]?.isFullscreen ?? false
@@ -200,7 +236,7 @@ public struct WMCore: Sendable {
 
         // Floating windows stay on top by being raised after every layout or focus change (3.6).
         let fullscreenFocused = focusAfter.flatMap { windows[$0]?.isFullscreen } ?? false
-        if framesChanged || focusedByUs != nil || currentWorkspace != workspaceBefore, !fullscreenFocused {
+        if framesChanged || focusedByUs != nil || currentWorkspace != workspaceBefore, !fullscreenFocused, !step.keepMacOSFocus {
             let order = raiseOrder()
             if !order.isEmpty, order != [focusedByUs] { effects.append(.raiseFloating(order)) }
         }

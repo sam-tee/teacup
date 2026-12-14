@@ -239,10 +239,13 @@ extension WMCore {
     }
 
     /// `focus-window ID`: switch to its workspace and focus it. Minimised windows can't be
-    /// focused from here (the adapter would have to restore them first).
+    /// focused from here (the adapter would have to restore them first). Focus is sent even
+    /// when it's already the focused window: the menu's Fullscreen entry uses this to bring a
+    /// fullscreen window's Space back after you left it some other way.
     mutating func focusWindow(_ id: WindowID) {
         guard let o = owner(of: id), let w = windows[o], !w.isAway else { return }
         if let n = workspaceOf(o), n != currentWorkspace { switchTo(n, reason: .command) }
         setFocus(o, reason: .command)
+        step.refocus = true
     }
 }

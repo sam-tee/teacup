@@ -401,7 +401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                          slowestCallbackMicroseconds: c.maxCallbackNs / 1000,
                          lastEventSecondsAgo: c.lastEventNs == 0 ? nil : (now &- c.lastEventNs) / 1_000_000_000,
                          bindings: table.count, subscribers: input.subscriberCount,
-                         gestures: input.gestureStats.events == 0 ? nil : input.gestureStats.summary),
+                         gestures: input.gestureStats.summary),
             bindings: table.sorted.map { .init(id: $0.id, combo: $0.combo.display, command: keybindCommands[$0.id]) },
             warnings: warnings.all.map { .init(source: $0.source, message: $0.message) }
         )

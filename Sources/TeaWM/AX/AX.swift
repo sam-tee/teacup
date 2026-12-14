@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import os
 import TeaWMCore
 
 // Thin wrappers over the AX C API. Every call here may block for up to the messaging timeout,
@@ -15,7 +16,27 @@ enum AX {
 
     static func copy(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
         var v: CFTypeRef?
-        return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+        return checked(e) { AXUIElementCopyAttributeValue(e, name as CFString, &v) } == .success ? v : nil
+    }
+
+    /// Makes an AX call, and counts it for `status` if it timed out: failed with
+    /// `cannotComplete` after waiting most of the timeout. An app that is launching or has
+    /// quit fails the same way but at once, and isn't counted.
+    @discardableResult
+    static func checked(_ e: AXUIElement, _ call: () -> AXError) -> AXError {
+        let start = DispatchTime.now().uptimeNanoseconds
+        let err = call()
+        if err == .cannotComplete,
+           Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9 >= Double(messagingTimeout) * 0.8
+        {
+            AXTimeouts.record(e)
+        }
+        return err
+    }
+
+    @discardableResult
+    static func perform(_ e: AXUIElement, _ action: String) -> AXError {
+        checked(e) { AXUIElementPerformAction(e, action as CFString) }
     }
 
     static func string(_ e: AXUIElement, _ name: String) -> String? { copy(e, name) as? String }
@@ -53,26 +74,26 @@ enum AX {
 
     @discardableResult
     static func set(_ e: AXUIElement, _ name: String, _ value: Bool) -> AXError {
-        AXUIElementSetAttributeValue(e, name as CFString, value ? kCFBooleanTrue : kCFBooleanFalse)
+        checked(e) { AXUIElementSetAttributeValue(e, name as CFString, value ? kCFBooleanTrue : kCFBooleanFalse) }
     }
 
     @discardableResult
     static func setPosition(_ e: AXUIElement, _ p: CGPoint) -> AXError {
         var p = p
         guard let v = AXValueCreate(.cgPoint, &p) else { return .failure }
-        return AXUIElementSetAttributeValue(e, kAXPositionAttribute as CFString, v)
+        return checked(e) { AXUIElementSetAttributeValue(e, kAXPositionAttribute as CFString, v) }
     }
 
     @discardableResult
     static func setSize(_ e: AXUIElement, _ s: CGSize) -> AXError {
         var s = s
         guard let v = AXValueCreate(.cgSize, &s) else { return .failure }
-        return AXUIElementSetAttributeValue(e, kAXSizeAttribute as CFString, v)
+        return checked(e) { AXUIElementSetAttributeValue(e, kAXSizeAttribute as CFString, v) }
     }
 
     static func isSettable(_ e: AXUIElement, _ name: String) -> Bool {
         var settable: DarwinBoolean = false
-        return AXUIElementIsAttributeSettable(e, name as CFString, &settable) == .success && settable.boolValue
+        return checked(e) { AXUIElementIsAttributeSettable(e, name as CFString, &settable) } == .success && settable.boolValue
     }
 
     /// Everything the core wants to know about a window (`WindowFacts`), or nil if it isn't a
@@ -94,6 +115,28 @@ enum AX {
             isFullscreen: bool(w, fullScreen) ?? false
         )
     }
+}
+
+/// AX calls that hit the messaging timeout, by app, for `status`.
+/// Every app's worker thread writes here, so it's behind a lock; only timeouts take it.
+enum AXTimeouts {
+    private static let counts = OSAllocatedUnfairLock(initialState: [pid_t: Int]())
+
+    static func record(_ e: AXUIElement) {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(e, &pid) == .success else { return }
+        let app = pid
+        let n = counts.withLock { c -> Int in
+            c[app, default: 0] += 1
+            return c[app]!
+        }
+        // Rare, and the log's timestamps say whether they cluster around wake, display changes
+        // or one app's own operations.
+        let name = NSRunningApplication(processIdentifier: app)?.localizedName ?? "pid \(app)"
+        AppWorker.log.notice("AX timeout: \(name, privacy: .public) (\(n) so far)")
+    }
+
+    static var byPid: [pid_t: Int] { counts.withLock { $0 } }
 }
 
 /// An AX element as a dictionary key, by CFEqual and CFHash: the destroyed notification hands

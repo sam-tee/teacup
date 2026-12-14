@@ -269,3 +269,9 @@ Run on 2026-12-13 with the system three-finger swipes off.
 - **Two-finger scrolling** shows up as `scroll` events with `began`/`changed`/`ended` and momentum phases, alongside `gesture fingers=0` events, so it's easy to tell apart from three-finger swipes.
 - **Modifier + scroll:** some scroll events carried `mods=⌃`, so modifier flags arrive on scroll events and `super` + scroll is feasible.
 - **Not tested:** a mouse wheel (no events with `precise=false`). Also not checked: whether a three-finger swipe *also* reaches the app under the pointer as scrolling (Paneru swallows it for that reason). That gets checked in step 3, when swipes are wired up.
+
+**Step 3 findings** (2026-12-13, the first test day with swipes wired up):
+
+- **Swipes do scroll the page.** A three-finger swipe also sends ordinary phased scroll events, and they reached the app under the pointer. The tap now swallows any scroll gesture that begins within 100 ms of a three-finger event, through to the end of its momentum (`SwipeScrollFilter`).
+- **Other finger counts interleave.** Once macOS turns the swipe into scrolling, gesture events with no touches arrive between the three-finger ones. A recogniser that reset on them never finished a swipe, so it skips other finger counts instead, and a swipe ends when three-finger events stop for 150 ms.
+- **Where the touches are read matters.** `NSEvent(cgEvent:)` on the tap's own background thread gave no three-finger touches at all. On the main thread, as this spike and AeroSwipe do, `allTouches()` minus resting and ended touches works.

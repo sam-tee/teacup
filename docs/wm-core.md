@@ -27,6 +27,8 @@ Every input goes through the same tail:
 3. The whole layout is computed and **diffed against the frames last sent**, never against frames read back. Each window gets at most one `setFrame` per input, and only when its target changed.
 4. Focus, raising, the pointer warp, a tick request and a save follow, in that order.
 
+**Idle inputs:** a `pointerMoved`, `pointerWarped`, `tick` or `titleChanged` that focused nothing and scrolled nothing skips steps 3 and 4 apart from the tick request. Nothing frames or the snapshot depend on has changed, so the result is the same; it saves laying out every window at 60 Hz. `skipsIdleWork = false` turns this off, and the test harness runs every input both ways and compares the effects and the state.
+
 ## 2. Coordinates
 
 - **AX coordinates:** origin at the top left of the primary display, y running down, in points. `Screen.frame` and `Screen.visibleFrame` must be converted from `NSScreen`'s bottom-left coordinates before they're passed in.
@@ -52,6 +54,7 @@ The adapter maps `[wm]` TOML onto this and reports `WMConfig.problems()` from `c
 | `wrap` | false | `[wm.swipe] wrap` | |
 | `parkingSliver` | 1 pt | `parking_sliver` | Spike 2: exactly 1 pt, never less. |
 | `closeActivationWindow` | 0.3 s | `close_activation_window` | The close rule (4.3). |
+| `quitActivationWindow` | 1.5 s | `quit_activation_window` | The close rule when the close left the workspace empty and there was no key or click since (design 4.3, slow quits). 0 turns it off. |
 | `rules` | `[]` | `[[wm.rules]]` | `WMRule`, below. |
 | `pictureInPictureRule` | true | `picture_in_picture_rule` | The built-in PiP rule. |
 
@@ -72,17 +75,17 @@ The adapter maps `[wm]` TOML onto this and reports `WMConfig.problems()` from `c
 | `windowAppeared(WindowFacts)` | `AXWindowCreated` (and the adapter's own discoveries). | Rules, home workspace, auto-float, a new column right of the focused one, and focus (3.2). An already-known ID only refreshes its state. |
 | `windowDisappeared(id)` | `AXUIElementDestroyed`, or the window gone from a re-read. | Removes it and repairs focus (4.3). If it was a tab, the group lives on. Arms the close rule if it was on the current workspace. |
 | `windowMinimised(id)` / `windowRestored(id)` | Minimise and deminiaturise, and app hide and unhide (send one per window). | It leaves the strip and comes back at its old column index with its old width (4.5). Minimising arms the close rule too. |
-| `fullscreenChanged(id, isFullscreen:)` | Whenever a re-read of `AXFullScreen` differs. | The placeholder slot (4.4), or with `ignore` it leaves the strip like a minimised window. |
+| `fullscreenChanged(id, isFullscreen:)` | Whenever a re-read of `AXFullScreen` differs. | The placeholder slot (4.4), or with `ignore` it leaves the strip like a minimised window, and no focus, raise or warp is sent (they'd slide macOS back off the fullscreen Space). |
 | `titleChanged(id, title)` | `AXTitleChanged`. | Updates the window list only. Rules don't re-run. |
 | `tabSwitched(WindowFacts)` | Main or focused window changed to an ID the core doesn't manage as a window (`knows(id)` false), or that is a known tab. | Makes a known tab current, or adopts an unknown ID with the same pid and the same frame (±1 pt) as a window on the current workspace into that tab group. Otherwise it's a new window. Never changes the layout. |
 | `tabDetached(WindowFacts)` | A re-read of `AXWindows` shows a member of a tab group as its own window. | A new column right of the group's, and it takes focus. |
 | `frameReported(id, Rect, requested:)` | After each set-frame, reading the frame back, with `requested` set to the rect of the `setFrame` it answers. Also when the user moves or resizes a window (`AXMoved`/`AXResized`), with `requested: nil`. | A read-back of a superseded request is stale and ignored. A tiled window wider than the current request widens its column (3.4); user resizes of tiled windows don't change the layout. A floating window on the current workspace remembers the frame. Everything else is ignored: a parked window's clamped y never causes a re-send. |
-| `focusChanged(id)` | App activation or focused window change not caused by a click. | Switches to that window's workspace and scrolls to it. Our own requests coming back, and stale ones, do nothing. The close rule applies. An unknown ID is remembered for 1 s: if it then appears, the focus change is replayed, so "focused, then created" ends the same as "created, then focused". |
+| `focusChanged(id, lastInput:)` | App activation or focused window change not caused by a click. `lastInput` is when the user last pressed a key or clicked, if known. | Switches to that window's workspace and scrolls to it. Our own requests coming back, and stale ones, do nothing. The close rule applies: within `closeActivationWindow` of a close here, or within `quitActivationWindow` if the workspace is now empty, `lastInput` is before the close and the window was already there. An unknown ID is remembered for 1 s: if it then appears, the focus change is replayed, so "focused, then created" ends the same as "created, then focused". |
 | `pointerMoved(Point)` | Mouse moved (from the event tap). | Hover focus (section 5). |
 | `pointerWarped(Point)` | After applying a `warpPointer`. | Movement that stays at this point is ignored. |
 | `pointerClicked(Point)` | Mouse down, **before** the focus change it causes. | Focuses the window under it (partly visible or sliver) and scrolls it into view. No focus effect is sent: the click already did it. |
 | `tick` | At the time a `requestTick` asked for. | Completes a pending hover. |
-| `screensChanged([Screen])` | Display reconfiguration, wake, Dock or menu bar changes. | Re-lays out and **re-sends every frame**. Workspaces whose screen vanished go to the first screen. |
+| `screensChanged([Screen])` | Display reconfiguration, wake, Dock or menu bar changes. | Re-lays out and **re-sends every frame**. Workspaces whose screen vanished go to the first screen. Where a workspace's screen changed, its view is scaled with the area's width (so the same columns stay in view) and pulled back, and floating windows off the visible frame are moved onto it. The same screen again changes no target. |
 | `configChanged(WMConfig)` | After a config reload. | Re-lays out. Existing widths are kept. |
 | `reapply` | After wake, or when frames are suspected wrong. | Forgets what was sent and sends everything again. |
 | `command(Command)` | Key bindings, CLI and swipes. | Section 5. |
@@ -177,20 +180,24 @@ The adapter keeps **one** timer: each `requestTick` replaces the last.
 3. **Send ticks.** Honour `requestTick(at:)` with a single replaceable timer.
 4. **Send clicks first.** Send `pointerClicked` from the event tap's mouse-down, before the AX focus notification it causes. Otherwise the click arrives as an external focus change and the pointer may be warped under your hand.
 5. **Re-read `AXFullScreen`** for an app's windows whenever it is activated or deactivated, its main or focused window changes, or the active Space changes (spike 3). Entering fullscreen fires nothing on the window. Send `fullscreenChanged` when the value differs.
+   - The Space-change notification may not come, so also re-read it after a move or resize teacup didn't ask for, and poll it every 2 s while any window is fullscreen.
+   - A window leaving fullscreen in the frontmost app, while it's that app's focused window, is reported with `focusChanged`.
 6. **Detect tabs** (spike 4):
    - On every main or focused window change, if the new ID isn't known (`knows(id)` false) or is a tab of a known group, send `tabSwitched(facts)`. The core matches by pid and frame, or treats it as a new window.
    - Send `tabSwitched` for an unknown ID only once the group's old current ID has left `AXWindows`. Otherwise a genuinely new window of the same app with an identical frame would be taken for a tab.
    - Re-read `AXWindows` on the same events. A group member listed next to its group is a dragged-out tab: send `tabDetached(facts)`. Window IDs of a group are in `window(id)?.tabs`.
+   - **The selected tab dragged out:** then the member listed is the tab now selected in its place. The adapter tells the two apart by position. If the group's own window has moved more than 2 pt from the column's target while the member sits at it, send `tabSwitched(member)` and then `tabDetached` for the group's old window.
    - **Background tabs die silently.** Closing a tabbed window destroys the background tabs' windows without an AX notification for them, and the core keeps the group alive under a remaining tab ID. Check each group's `tabs` against the window server list (`CGWindowListCopyWindowInfo`) when a group's window disappears, and send `windowDisappeared` for IDs that are gone. Otherwise an empty column stays behind.
 7. **Filter windows.** Pass non-standard windows through anyway, because rules can opt subroles in. The core ignores them otherwise, so transient AX windows (`AXUnknown`, `AXHelpTag`, drag images) never reach the layout.
 8. **Startup:**
    - Create the core with the decoded `wm-layout.json`.
    - Send one complete `syncWindows`, with macOS's focused window.
-   - Re-sync after wake.
+   - Re-sync after wake and display changes, once a burst of notifications has stopped. An app that doesn't answer, or answers with an AX error, keeps its last known windows in the sync. Send `screensChanged` again about 2 s later, when macOS has finished moving windows.
 9. **Quit and rescue:** apply `rescueFrames()`.
 10. **Coalesce per app.** The core already sends at most one frame per window per input. Across inputs, a newer frame for a window should replace a queued one (design 2.3).
 11. **Debounce `save`.**
-12. **Map config and bindings:** TOML to `WMConfig`, `WMConfig.problems()` and `Command.parse` errors to `config check`, and `Command.defaultBindings` plus `[wm.bindings]` to TeaKit's binding registrar.
+12. **Pass `lastInput`** with `focusChanged`: the latest key or mouse-down from `CGEventSource.secondsSinceLastEventType`, on the core's clock. Before following an activation to another workspace, report the current workspace's windows that left the window server as gone, and those of hidden apps as minimised.
+13. **Map config and bindings:** TOML to `WMConfig`, `WMConfig.problems()` and `Command.parse` errors to `config check`, and `Command.defaultBindings` plus `[wm.bindings]` to TeaKit's binding registrar.
 
 ## 9. Decisions where the design was silent
 
@@ -211,7 +218,11 @@ The adapter keeps **one** timer: each `requestTick` replaces the last.
 - **Toggling full width back** restores who set the previous width, so an auto ½ stays auto and the hybrid rule can still adjust it.
 - **The hybrid rule counts columns** and runs on every column count change (section 7).
 - **Restoring a minimised window** brings it back as its own column at its old index, even if it was stacked before.
-- **`native_fullscreen = "ignore"`** makes the window leave the strip while fullscreen and return when it exits.
+- **`native_fullscreen = "ignore"`** makes the window leave the strip while fullscreen and return when it exits. Entering sends no focus, clear-focus, raise or warp, even though focus on the workspace moves on: macOS has the fullscreen window focused on its own Space. Leaving doesn't focus it either; the adapter reports macOS's focus.
+- **A sync that finds a window fullscreen** doesn't focus it, so at startup the saved focus wins and no fullscreen Space is raised. A window that appears or is re-read fullscreen after an event does count as focused.
+- **`focus-window`** always sends `focus`, even for the focused window: the menu's Fullscreen entry relies on it to bring the window's Space back.
+- **The longer close rule** (`quitActivationWindow`) needs all of: the current workspace is now empty, no key or click since the close, and the window was there before the close. A window that appeared since is an app opening and focusing it, which you'd want to follow. With a window left on the workspace, focus already went to it, and macOS has no reason to activate another app later.
+- **`ignore` found by a sync** leaves the sync's own focus alone: at startup the windows are taken back with a focus as usual.
 - **Windows found by a sync** are appended at the end of the strip, so a startup scan keeps its order. Only `windowAppeared` opens right of the focused column.
 - **The saved layout wins over macOS's focus at startup.** `syncWindows(focused:)` is used only when the saved layout has no focus on the current workspace.
 - **`workspace-next`/`-prev`** treat a workspace holding only minimised windows as empty.

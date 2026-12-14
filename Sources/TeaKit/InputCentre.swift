@@ -2,8 +2,14 @@ import AppKit
 import ApplicationServices
 import os
 
-/// The one session-level event tap every module registers with (design 2.2): key bindings,
-/// trackpad gestures, scrolling, and (for subscribers that ask) pointer moves and clicks.
+/// The event taps every module registers with (design 2.2). Two of them:
+///  * a **session-level tap on its own thread** for key bindings and (for subscribers that
+///    ask) pointer moves and clicks, so typing never waits behind the main thread;
+///  * a **HID-level tap on the main run loop** for trackpad gestures and scrolling, as Paneru
+///    and AeroSwipe have theirs. Touches are read with `NSEvent(cgEvent:)` inside its callback.
+///    Read on the session tap's thread they never came through; read later from a copy, on the
+///    main thread, they did until the Mac slept, and then every gesture decoded with no
+///    fingers (step 4 test). It's rebuilt on every wake.
 ///
 /// Rules the tap keeps, because it sits in front of every app:
 ///  * **Swallow only teacup's own keys.** Spike 1 found that a session tap that swallows an
@@ -40,6 +46,17 @@ public final class InputCentre {
     public private(set) var gestureStats = GestureStats()
     private let shared = TapShared()
     private var tap: InputTap?
+    /// The gesture and scroll tap (main run loop). Its state is main-actor only.
+    private var gesturePort: CFMachPort?
+    private var gestureSource: CFRunLoopSource?
+    /// The scrolling that comes with a swallowed swipe.
+    private var swipeScroll = SwipeScrollFilter()
+    private var wakeRebuild: DispatchWorkItem?
+    /// Swipes come from the trackpad itself while this is true (see Multitouch); otherwise
+    /// from the gesture events, decoded with NSEvent.
+    private var multitouchDevices = 0
+    private var multitouchWatcher: MultitouchDeviceWatcher?
+    private var reattachWork: DispatchWorkItem?
     private var pollTimer: Timer?
     private var healthTimer: Timer?
     private var wakeObserver: NSObjectProtocol?
@@ -100,39 +117,200 @@ public final class InputCentre {
         }
     }
 
-    /// Touches are read here, on the main thread, as the spike and AeroSwipe read them. On the
-    /// tap's own thread `NSEvent(cgEvent:)` gave no three-finger touches at all in the first
-    /// test day (swipes never registered, and almost nothing was swallowed).
-    ///
-    /// The touches are AeroSwipe's choice: every touch on the pad except resting ones (a palm
-    /// or thumb lying still) and those lifting off.
-    fileprivate func gestureEvent(_ event: CGEvent, time: TimeInterval) {
-        gestureStats.events &+= 1
-        guard let ns = NSEvent(cgEvent: event), ns.type == .gesture else {
-            gestureStats.undecoded &+= 1
-            return
-        }
-        let touches = ns.allTouches()
-            .filter { !$0.isResting && $0.phase != .ended && $0.phase != .cancelled }
-            .enumerated().map { i, t in
-                Touch(id: (t.identity as? NSObject)?.hash ?? i,
-                      x: Double(t.normalizedPosition.x), y: Double(t.normalizedPosition.y))
-            }
-        let sample = GestureSample(time: time, touches: touches, modifiers: KeyCombo.Modifiers(eventFlags: event.flags.rawValue))
-        gestureStats.count(fingers: sample.fingers)
-        if shared.snapshot.swallow.gestureFingers.contains(sample.fingers) {
-            gestureStats.swipeFingerSamples &+= 1
-            shared.update { $0.lastSwipeSample = max($0.lastSwipeSample, time) }
-        }
-        deliver(.gesture(sample))
-    }
-
     fileprivate func deliver(_ sample: InputSample) {
         if case .pointer = sample {
             for s in subscribers.values where s.pointer { s.handler(sample) }
         } else {
             for s in subscribers.values { s.handler(sample) }
         }
+    }
+
+    // MARK: The gesture and scroll tap
+
+    /// Runs inside the HID tap's callback on the main thread: decode, decide, and hand the
+    /// sample on asynchronously so the callback stays short. Returns whether to swallow.
+    fileprivate func gestureTapEvent(_ type: CGEventType, _ event: CGEvent) -> Bool {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let gesturePort { CGEvent.tapEnable(tap: gesturePort, enable: true) }
+            counters.disabled(byTimeout: type == .tapDisabledByTimeout)
+            return false
+        }
+        let snap = shared.snapshot
+        guard snap.wantsSamples else { return false }
+        let start = TapCounters.now()
+        var swallow = false
+        defer { counters.handled(since: start, swallowed: swallow) }
+        let time = ProcessInfo.processInfo.systemUptime
+        let sample: InputSample
+        if type == .scrollWheel {
+            let scroll = ScrollSample(
+                time: time,
+                deltaX: event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2),
+                deltaY: event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1),
+                continuous: event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0,
+                phase: ScrollSample.Phase(rawValue: Int(event.getIntegerValueField(.scrollWheelEventScrollPhase))) ?? .none,
+                momentum: ScrollSample.Momentum(rawValue: Int(event.getIntegerValueField(.scrollWheelEventMomentumPhase))) ?? .none,
+                modifiers: KeyCombo.Modifiers(eventFlags: event.flags.rawValue)
+            )
+            sample = .scroll(scroll)
+            if multitouchDevices > 0 { swipeScroll.gesture(at: snap.lastSwipeSample, swiping: true) }
+            // Both run: the filter has to see every phase to follow the gesture.
+            let fromSwipe = swipeScroll.swallows(scroll)
+            swallow = snap.swallow.swallows(sample) || fromSwipe
+        } else if type.rawValue == Self.gestureType, multitouchDevices > 0 {
+            // The trackpad itself says how many fingers are down: swallow the gesture events
+            // of a swipe (as Paneru does, so macOS has less to turn into scrolling), without
+            // decoding them.
+            let fingers = snap.multitouchFingers
+            // Exactly the swiping count: four-finger system gestures (Mission Control) must pass.
+            return snap.swallow.gestureFingers.contains(fingers)
+        } else if type.rawValue == Self.gestureType {
+            gestureStats.events &+= 1
+            // Every finger on the pad except those lifting off. Resting ones (a thumb lying
+            // still) are left out too, as AeroSwipe does, but only while some aren't resting:
+            // Paneru doesn't filter them at all, and after a sleep swipes stopped with the
+            // filter on (step 4), as if every finger came back flagged resting.
+            typealias Decoded = (touches: [Touch], raw: Int, resting: Int)
+            let decoded = autoreleasepool { () -> Decoded? in
+                guard let ns = NSEvent(cgEvent: event), ns.type == .gesture else { return nil }
+                let down = Array(ns.allTouches().filter { $0.phase != .ended && $0.phase != .cancelled })
+                let moving = down.filter { !$0.isResting }
+                let chosen = moving.isEmpty ? down : moving
+                let touches = chosen.enumerated().map { i, t in
+                    Touch(id: (t.identity as? NSObject)?.hash ?? i,
+                          x: Double(t.normalizedPosition.x), y: Double(t.normalizedPosition.y))
+                }
+                return (touches, down.count, down.count - moving.count)
+            }
+            guard let (touches, raw, resting) = decoded else {
+                gestureStats.undecoded &+= 1
+                return false
+            }
+            gestureStats.count(raw: raw, resting: resting)
+            let g = GestureSample(time: time, touches: touches, modifiers: KeyCombo.Modifiers(eventFlags: event.flags.rawValue))
+            gestureStats.count(fingers: g.fingers)
+            sample = .gesture(g)
+            // Swallowed, as Paneru does: macOS then has less to turn into scrolling.
+            swallow = snap.swallow.swallows(sample)
+            if swallow { gestureStats.swipeFingerSamples &+= 1 }
+            swipeScroll.gesture(at: time, swiping: swallow)
+        } else {
+            return false
+        }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.deliver(sample) }
+        }
+        return swallow
+    }
+
+    /// NSEvent types with no CGEventType case. Spike 5: three-finger swipes arrive as type 29
+    /// (NSEventTypeGesture) with the touches attached.
+    static let gestureType: UInt32 = 29
+
+    private func installGestureTap() -> Bool {
+        let mask = (CGEventMask(1) << CGEventMask(CGEventType.scrollWheel.rawValue)) | (CGEventMask(1) << CGEventMask(Self.gestureType))
+        guard let port = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                           eventsOfInterest: mask, callback: gestureTapCallback,
+                                           userInfo: Unmanaged.passUnretained(self).toOpaque()),
+            let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+        else { return false }
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: port, enable: true)
+        gesturePort = port
+        gestureSource = source
+        return true
+    }
+
+    private func removeGestureTap() {
+        if let gestureSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), gestureSource, .commonModes) }
+        if let gesturePort {
+            CGEvent.tapEnable(tap: gesturePort, enable: false)
+            CFMachPortInvalidate(gesturePort)
+        }
+        gesturePort = nil
+        gestureSource = nil
+        swipeScroll = SwipeScrollFilter()
+    }
+
+    private var gestureTapEnabled: Bool {
+        guard let gesturePort else { return false }
+        return CFMachPortIsValid(gesturePort) && CGEvent.tapIsEnabled(tap: gesturePort)
+    }
+
+    /// After wake the trackpad comes back as a new device, and the old tap's gesture events
+    /// decoded with no fingers. A fresh tap is cheap: rebuild it on wake and again shortly
+    /// after, in case the trackpad came back late.
+    private func rebuildGestureTap(_ reason: String) {
+        guard tap != nil else { return }
+        removeGestureTap()
+        if installGestureTap() {
+            inputLog.info("gesture tap rebuilt (\(reason, privacy: .public))")
+        } else {
+            inputLog.error("could not rebuild the gesture tap (\(reason, privacy: .public)); the health check retries")
+        }
+    }
+
+    // MARK: Multitouch
+
+    /// Starts reading the trackpad directly, or leaves gestures to NSEvent if the private
+    /// framework isn't there or has no devices.
+    private func startMultitouch() {
+        guard let mt = Multitouch.shared else {
+            inputLog.notice("MultitouchSupport unavailable; reading swipes from gesture events")
+            gestureStats.source = "gesture events"
+            return
+        }
+        let shared = self.shared
+        let centre = Unchecked(self)
+        mt.setHandler { _, touches, time in
+            let n = touches.count
+            shared.update { s in
+                s.multitouchFingers = n
+                if s.swallow.gestureFingers.contains(n) { s.lastSwipeSample = time }
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { centre.value.multitouchFrame(touches, time: time) }
+            }
+        }
+        attachMultitouch("start")
+        if multitouchWatcher == nil {
+            multitouchWatcher = MultitouchDeviceWatcher { [weak self] in self?.scheduleReattach("a multitouch device appeared") }
+        }
+    }
+
+    private func attachMultitouch(_ reason: String) {
+        guard let mt = Multitouch.shared else { return }
+        multitouchDevices = mt.attach()
+        shared.update { $0.multitouchFingers = 0 }
+        gestureStats.source = multitouchDevices > 0 ? "trackpad (\(multitouchDevices) device\(multitouchDevices == 1 ? "" : "s"))" : "gesture events (no multitouch devices)"
+        inputLog.info("multitouch: \(self.multitouchDevices) device(s) attached (\(reason, privacy: .public))")
+    }
+
+    /// Wake fires several device changes at once: re-attach once they've settled.
+    private func scheduleReattach(_ reason: String) {
+        reattachWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.attachMultitouch(reason) }
+        }
+        reattachWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+    }
+
+    private func stopMultitouch() {
+        reattachWork?.cancel()
+        reattachWork = nil
+        multitouchWatcher?.stop()
+        multitouchWatcher = nil
+        Multitouch.shared?.setHandler(nil)
+        Multitouch.shared?.detach()
+        multitouchDevices = 0
+    }
+
+    private func multitouchFrame(_ touches: [Touch], time: TimeInterval) {
+        gestureStats.events &+= 1
+        gestureStats.count(fingers: touches.count)
+        guard shared.snapshot.wantsSamples else { return }
+        deliver(.gesture(GestureSample(time: time, touches: touches)))
     }
 
     // MARK: Lifecycle
@@ -149,6 +327,10 @@ public final class InputCentre {
         healthTimer = nil
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         wakeObserver = nil
+        wakeRebuild?.cancel()
+        wakeRebuild = nil
+        stopMultitouch()
+        removeGestureTap()
         tap?.stop()
         tap = nil
         state = .notStarted
@@ -174,10 +356,6 @@ public final class InputCentre {
             deliver: { sample in
                 DispatchQueue.main.async { MainActor.assumeIsolated { centre.value.deliver(sample) } }
             },
-            deliverGesture: { event, time in
-                let e = Unchecked(event)
-                DispatchQueue.main.async { MainActor.assumeIsolated { centre.value.gestureEvent(e.value, time: time) } }
-            },
             deliverMove: { sample in
                 MainActor.assumeIsolated { centre.value.deliver(.pointer(sample)) }
             }
@@ -189,6 +367,10 @@ public final class InputCentre {
             return
         }
         tap = t
+        if !installGestureTap() {
+            inputLog.error("could not create the gesture tap; the health check retries")
+        }
+        startMultitouch()
         pollTimer?.invalidate()
         pollTimer = nil
         startHealthChecks()
@@ -214,7 +396,18 @@ public final class InputCentre {
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.checkHealth("after wake") }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.checkHealth("after wake")
+                self.rebuildGestureTap("wake")
+                if self.multitouchDevices > 0 || Multitouch.shared != nil { self.scheduleReattach("wake") }
+                self.wakeRebuild?.cancel()
+                let again = DispatchWorkItem { [weak self] in
+                    MainActor.assumeIsolated { self?.rebuildGestureTap("3 s after wake") }
+                }
+                self.wakeRebuild = again
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: again)
+            }
         }
     }
 
@@ -235,12 +428,19 @@ public final class InputCentre {
         guard let tap else { return }
         guard AXIsProcessTrusted() else {
             inputLog.warning("Accessibility was revoked (\(reason, privacy: .public)); removing the input tap until it is granted again")
+            removeGestureTap()
             tap.stop()
             self.tap = nil
             healthTimer?.invalidate()
             healthTimer = nil
             install()
             return
+        }
+        if !gestureTapEnabled {
+            if let gesturePort, CFMachPortIsValid(gesturePort) {
+                CGEvent.tapEnable(tap: gesturePort, enable: true)
+            }
+            if !gestureTapEnabled { rebuildGestureTap(reason) }
         }
         if tap.isEnabled {
             state = .enabled
@@ -253,6 +453,7 @@ public final class InputCentre {
             return
         }
         inputLog.info("input tap would not re-enable (\(reason, privacy: .public)); recreating it")
+        removeGestureTap()
         tap.stop()
         self.tap = nil
         install()
@@ -265,7 +466,9 @@ public final class InputCentre {
         switch state {
         case .notStarted: "not started"
         case .waitingForAccessibility: "waiting for Accessibility (checking every \(Int(Self.accessibilityPoll)) s)"
-        case .enabled: tap?.isEnabled == false ? "NOT ENABLED (re-enabling)" : "enabled"
+        case .enabled:
+            (tap?.isEnabled == false ? "NOT ENABLED (re-enabling)" : "enabled")
+                + (gestureTapEnabled ? "" : "; gesture tap NOT ENABLED (rebuilding)")
         case .disabled: "disabled by macOS (retrying)"
         case .failed: "could not be created (retrying)"
         }
@@ -291,8 +494,11 @@ final class TapShared: @unchecked Sendable {
         /// Any subscriber that asked for pointer samples; without one, mouse events pass
         /// straight through.
         var wantsPointer = false
-        /// When the main thread last decoded a gesture event with a swallowed finger count
-        /// (seconds of uptime, as the tap stamped it): the scrolling around it is the swipe's.
+        /// Fingers on the trackpad at its last frame (Multitouch), for swallowing a swipe's
+        /// gesture events.
+        var multitouchFingers = 0
+        /// When the trackpad last had a swiping finger count down (seconds of uptime): the
+        /// scrolling around it is the swipe's.
         var lastSwipeSample: TimeInterval = -.infinity
     }
 
@@ -310,21 +516,15 @@ private final class InputTap: @unchecked Sendable {
         let fire: @Sendable (Binding) -> Void
         /// Hops to the main queue itself.
         let deliver: @Sendable (InputSample) -> Void
-        /// A copy of a gesture event and when the tap saw it; hops to the main queue itself.
-        let deliverGesture: @Sendable (CGEvent, TimeInterval) -> Void
         /// Called on the main queue by the move throttle.
         let deliverMove: @Sendable (PointerSample) -> Void
     }
-
-    /// NSEvent types with no CGEventType case. Spike 5: three-finger swipes arrive as type 29
-    /// (NSEventTypeGesture) with the touches attached.
-    static let gestureType: UInt32 = 29
 
     static let mask: CGEventMask = {
         // Mouse moves and clicks are in the mask whether or not anyone wants them: the mask is
         // fixed when the tap is created, and an unwanted one costs one lock read.
         let types: [UInt32] = [CGEventType.keyDown.rawValue, CGEventType.keyUp.rawValue,
-                               CGEventType.flagsChanged.rawValue, CGEventType.scrollWheel.rawValue, gestureType,
+                               CGEventType.flagsChanged.rawValue,
                                CGEventType.mouseMoved.rawValue, CGEventType.leftMouseDown.rawValue]
         return types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << CGEventMask($1)) }
     }()
@@ -343,12 +543,10 @@ private final class InputTap: @unchecked Sendable {
     /// Matching the keyUp by keycode rather than by modifiers matters: people let go of ctrl
     /// before the key, and a config reload can land between down and up.
     private var pressed: Set<UInt16> = []
-    /// The scrolling that comes with a swallowed swipe. Tap thread only.
-    private var swipeScroll = SwipeScrollFilter()
 
-    /// Sample times, in seconds of system uptime. Not `CGEvent.timestamp`, which is
-    /// documented as nanoseconds but reportedly in mach ticks on Apple silicon (41.7 ns each).
-    /// Samples are only compared with each other, so when the tap sees an event is close enough.
+    /// Sample times, in seconds of system uptime, taken when the tap sees the event, so every
+    /// sample time is on the same clock. Samples are only compared with each other, and the
+    /// moment the tap sees an event is close enough to when it happened.
     private static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     init?(shared: TapShared, counters: TapCounters, callbacks: Callbacks) {
@@ -451,37 +649,10 @@ private final class InputTap: @unchecked Sendable {
             } else {
                 callbacks.deliver(.pointer(sample))
             }
-        case .scrollWheel:
-            let snap = shared.snapshot
-            guard snap.wantsSamples else { break }
-            let scroll = scrollSample(event)
-            let sample = InputSample.scroll(scroll)
-            swipeScroll.gesture(at: snap.lastSwipeSample, swiping: true)
-            // Both run: the filter has to see every phase to follow the gesture.
-            let fromSwipe = swipeScroll.swallows(scroll)
-            swallow = snap.swallow.swallows(sample) || fromSwipe
-            callbacks.deliver(sample)
         default:
-            guard type.rawValue == Self.gestureType else { break } // flagsChanged: always passes
-            let snap = shared.snapshot
-            // Passed through: apps only see these touches if they ask for them, and deciding
-            // would mean decoding here. The scrolling a swipe causes is what gets swallowed.
-            guard snap.wantsSamples, let copy = event.copy() else { break }
-            callbacks.deliverGesture(copy, Self.now())
+            break // flagsChanged: always passes
         }
         return swallow ? nil : Unmanaged.passUnretained(event)
-    }
-
-    private func scrollSample(_ event: CGEvent) -> ScrollSample {
-        ScrollSample(
-            time: Self.now(),
-            deltaX: event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2),
-            deltaY: event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1),
-            continuous: event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0,
-            phase: ScrollSample.Phase(rawValue: Int(event.getIntegerValueField(.scrollWheelEventScrollPhase))) ?? .none,
-            momentum: ScrollSample.Momentum(rawValue: Int(event.getIntegerValueField(.scrollWheelEventMomentumPhase))) ?? .none,
-            modifiers: KeyCombo.Modifiers(eventFlags: event.flags.rawValue)
-        )
     }
 }
 
@@ -531,4 +702,15 @@ private func inputTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
 {
     guard let refcon else { return Unmanaged.passUnretained(event) }
     return Unmanaged<InputTap>.fromOpaque(refcon).takeUnretainedValue().handle(type, event)
+}
+
+/// The gesture and scroll tap's callback: on the main run loop, so the centre is reached
+/// directly.
+private func gestureTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
+                                refcon: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>?
+{
+    guard let refcon else { return Unmanaged.passUnretained(event) }
+    let centre = Unmanaged<InputCentre>.fromOpaque(refcon).takeUnretainedValue()
+    let swallow = MainActor.assumeIsolated { centre.gestureTapEvent(type, event) }
+    return swallow ? nil : Unmanaged.passUnretained(event)
 }

@@ -52,7 +52,7 @@ Teacup        executable: wires modules together; app when launched as an app, C
 
 - **Config:** one TOML file, `~/.config/teacup/config.toml`, with a section per module. It reloads live on save and is validated with `teacup config check`. An invalid file falls back to the last good config and the error is reported.
 - **Keys:** key-combo parsing, plus a **`super` alias** defined once (`[keys] super = "ctrl-cmd"`). Every binding can say `super-h`, and Caps Lock's hold can send `super`. The built-in default is `ctrl-alt-cmd`; your config sets `ctrl-cmd`.
-- **Input:** a single session-level `CGEventTap` that every module registers with. It sees keys, mouse movement, scroll and trackpad gesture events. The tap callback only matches the event and hands the action to another thread, so it never does slow work. It re-enables itself when macOS disables it for timeout, using mac-utils' self-healing approach. Carbon hotkeys aren't used: the tap is needed anyway for gestures, hover focus and modal bindings, and Accessibility is required anyway.
+- **Input:** two event taps that every module registers with. A session-level tap on its own thread handles keys, mouse movement and clicks: its callback only matches the event and hands the action on, so typing never waits behind the main thread. A HID-level tap on the main run loop handles scrolling and gesture events, as Paneru's and AeroSwipe's do: it swallows a swipe's gesture and scroll events. The fingers themselves come from the trackpad (MultitouchSupport, 2.5), because touches decoded from gesture events stopped after sleep. It's rebuilt on every wake. Both re-enable themselves when macOS disables them for timeout, using mac-utils' self-healing approach. Carbon hotkeys aren't used: the taps are needed anyway for gestures, hover focus and modal bindings, and Accessibility is required anyway.
   - Caps Lock tap-hold stays a separate HID-level tap inside `TeaUtils`. It has to run before the session tap so that the WM sees the modifiers Caps Lock adds.
 - **`[keybinds]`:** shell-command bindings, for example `super-enter = "open -a Ghostty"`. These live in TeaKit, not TeaUtils, because they're useful with either module.
 - **IPC and CLI:** a Unix socket at `$XDG_STATE_HOME/teacup/ctl.sock`. The same binary runs as the CLI client.
@@ -96,6 +96,7 @@ Added after review. The repo builds three apps, each a thin executable target th
 ### 2.5 Private APIs
 
 - **Private APIs** are allowed and kept in one wrapper (`TeaWM/Private/`). They include `_AXUIElementGetWindow` (AX element to `CGWindowID`) and, where they help, a few SkyLight read and notify calls (window lists, ordering, faster window events). There is no code injection and SIP stays on. The window manager must still work, more slowly, if a SkyLight call is missing.
+- **MultitouchSupport** (private framework, opened at run time in `TeaKit/Multitouch.swift`) is where swipes are read: raw contact frames from the trackpad with stable finger IDs, as MiddleClick, Jitouch and je-boska's aeroswipe read them. The public route, touches from gesture events through `NSEvent(cgEvent:)`, decoded every gesture with no fingers after the Mac had slept, on any tap or thread, until teacup restarted (step 4). Devices are re-attached 1.5 s after wake and whenever a multitouch device appears. If the framework can't be loaded, teacup falls back to gesture events.
 
 ## 3. Layout model
 
@@ -213,6 +214,8 @@ Your config changes the workspace keys to `ctrl-1…9` and `ctrl-shift-1…9`.
 - **After closing the focused window, focus stays on the current workspace** (confirmed). It goes to the previously focused window on that workspace if it's still there, otherwise the column to the left, otherwise the one to the right. If the workspace is now empty, nothing is focused and you stay there.
   - **Why the exception matters:** when you close an app's last window, macOS activates some other app on its own, often one whose windows are parked on another workspace. tea-wm treats an app activation that follows a window closing within a short window of time (about 300 ms, to be tuned) as macOS's doing, not yours. It then puts focus back on the current workspace instead of switching away.
   - **⌘Q:** quitting an app activates the next one before macOS reports the quit, so no window has closed yet as far as tea-wm knows. Before following an activation to another workspace, tea-wm checks the current workspace's windows against the window server and treats any that have gone as just closed.
+  - **⌘H** has the same race. Hidden windows stay in the window server, so tea-wm also checks whether their app is hidden, and treats them as hidden if so.
+  - **Slow quits** (added in step 4): an app can close its window and take a while to exit, and macOS activates the next app only then. So for up to 1.5 s after a close that left the workspace empty, an activation still counts as macOS's if you haven't pressed a key or clicked since, and its window was already open before the close. `quit_activation_window = 0` turns this off. ⌘-Tab, a Dock click or a launcher key all count as input, so they're followed as usual. *Not yet seen live:* the log says when this rule keeps you on a workspace.
 
 ### 4.4 Native fullscreen: placeholder column (trial)
 
@@ -232,7 +235,14 @@ Option (b), switching native fullscreen off and filling the screen in the strip 
 - **Helium video fullscreen** keeps the same window and ID.
 - **Bringing the window back** with `AXRaise` + `AXMain` + the app's `AXFrontmost` reliably switches to its fullscreen Space. `NSRunningApplication.activate()` was less reliable.
 - **Detecting fullscreen:** entering it fires no notification on the window, so teacup **re-reads `AXFullScreen`** whenever the app is activated or deactivated, its focused or main window changes, or the active Space changes.
-- **Still to check** when this is built (roadmap step 4): leaving fullscreen, and the green button.
+- **Step 4 additions,** because the Space-change notification may never come (spike 3 never saw it; `status` counts it):
+  - a window that is moved or resized without teacup asking has its `AXFullScreen` read again, since entering and leaving fullscreen resize the window;
+  - while any window is fullscreen, its app's windows have `AXFullScreen` polled every 2 s, so leaving fullscreen is noticed within 2 s whatever else happens;
+  - a window back from fullscreen in the frontmost app is reported as focused, since nothing else may say so.
+- **A sync** (startup, wake) that finds a window already fullscreen doesn't focus it, so the saved focus wins. Only if the fullscreen window was the saved focus is its Space brought forward.
+- **`native_fullscreen = "ignore"`:** the window leaves the strip, and the strip closes up behind it. teacup then sends no focus, raise or pointer warp, because any of them would slide macOS back off the window's Space.
+- **The menu's *Fullscreen* entry** always sends focus to the window, even when teacup still thinks it's focused, so it brings the Space back after you left it some other way.
+- **Still to check by hand:** leaving fullscreen, the green button, and switching to an empty workspace while a fullscreen window has focus (teacup takes focus itself, which may leave you on the fullscreen Space).
 
 **Fallback,** only needed if leaving fullscreen can't be detected: keep the window listed as "fullscreen on workspace N", with `teacup wm focus-fullscreen` to bring it forward.
 
@@ -244,7 +254,12 @@ Option (b), switching native fullscreen off and filling the screen in the strip 
   - a main window teacup hasn't seen before, with the same frame as a known group's window, counts as that group's tab;
   - teacup re-reads `AXWindows` on each main or focused window change, so a dragged-out tab, which fires no `AXWindowCreated`, gets its own column.
 - **Only `AXStandardWindow`s are managed.** Transient helper windows (`AXUnknown` fullscreen transitions, "press Esc" bubbles, `AXHelpTag` tooltips, drag images) are ignored.
-- **Sleep and wake, display changes:** tea-wm re-reads the screens and re-applies the layout.
+- **Sleep and wake, display changes:** tea-wm re-reads the screens and re-applies the layout. It also asks every app for its windows again, in case notifications were missed. Woken to the lock screen, apps listed only some of their windows (the first test lost every window parked on another workspace), so that re-sync waits until the screen is unlocked. And a re-sync never forgets a window the window server still has: only a window that's really gone leaves the layout.
+  - **Bursts:** display changes come as several notifications, so it waits 0.25 s for them to stop.
+  - **Then:** it re-reads the screens, re-sends every frame and re-syncs every app's windows.
+  - **Settling:** macOS moves windows again a moment after waking, so 2 s later it reads the screens and sends every frame once more.
+  - **An app whose AX doesn't answer** during the re-sync keeps its windows, rather than having them forgotten.
+  - **A different visible frame** (resolution, the Dock shown) keeps the same columns in view, scaled to the new width, and floating windows that would be off it come back onto it. The same display again changes no target.
 
 ### 4.6 Multiple monitors (later)
 
@@ -271,13 +286,14 @@ Before writing a frame, the AX layer switches off `AXEnhancedUserInterface` on t
 
 ### 4.10 Warnings
 
-These conditions are reported in `teacup status`, in the WM's menu section, and **as a one-off notification at startup**, because your menu bar is hidden:
+These conditions are reported in `teacup status`, in the WM's menu section, and **as a one-off notification at startup**, because your menu bar is hidden. They're checked at startup, on wake, after a config reload, when the menu's switch is used, and every 5 s, and each clears when the next check finds it fixed:
 
 - Accessibility not granted;
 - "Displays have separate Spaces" off;
 - macOS edge-drag tiling on (`EnableTilingByEdgeDrag`). Already switched off in dendrix;
 - three-finger system swipes on;
-- another WM running (Paneru, AeroSpace, yabai, Amethyst, Rectangle's snapping).
+- another WM running (Paneru, AeroSpace, yabai, Amethyst, Rectangle's snapping). Rectangle isn't checked yet: it's a snapping tool, and its own setting decides whether it fights.
+  - While another WM runs, teacup's stays off. The check every 5 s starts it again within 5 s of the other one quitting.
 
 ## 5. Config and CLI
 

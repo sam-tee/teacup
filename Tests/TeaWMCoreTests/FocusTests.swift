@@ -262,6 +262,76 @@ import Testing
         #expect(h.current == 1)
     }
 
+    /// Workspace 1 holds 1 and 2; you're on 2, whose only window is 3.
+    private func lastWindow(_ config: WMConfig = WMConfig()) -> Harness {
+        var h = Harness(config)
+        h.open(1)
+        h.open(2)
+        h.cmd("workspace 2")
+        h.open(3)
+        return h
+    }
+
+    /// ⌘Q on an app that exits a while after closing its last window here: macOS's activation
+    /// comes later than the close rule's 0.3 s, but nothing was pressed or clicked since.
+    @Test func aLateActivationWithNoInputAfterTheLastWindowClosedIsStillMacOS() {
+        var h = lastWindow()
+        h.close(3)
+        let closed = h.time
+        let e = h.send(.focusChanged(1, lastInput: closed - 0.4), after: 1)
+        #expect(h.current == 2)
+        #expect(e.clearsFocus)
+    }
+
+    /// ⌘-Tab or a Dock click after the close is you.
+    @Test func aKeyPressOrClickSinceTheCloseIsYou() {
+        var h = lastWindow()
+        h.close(3)
+        let closed = h.time
+        h.send(.focusChanged(1, lastInput: closed + 0.5), after: 1)
+        #expect(h.current == 1)
+    }
+
+    /// With a window left here, focus went to it, and a later activation is followed.
+    @Test func theLongerRuleNeedsTheWorkspaceEmpty() {
+        var h = setUp()
+        h.close(4)
+        let closed = h.time
+        h.send(.focusChanged(1, lastInput: closed - 0.4), after: 1)
+        #expect(h.current == 1)
+    }
+
+    @Test func afterTheQuitWindowItIsYouAnyway() {
+        var h = lastWindow()
+        h.close(3)
+        let closed = h.time
+        h.send(.focusChanged(1, lastInput: closed - 0.4), after: 1.6)
+        #expect(h.current == 1)
+    }
+
+    /// An app opening a window elsewhere and focusing it isn't a quitting app's doing.
+    @Test func aWindowThatAppearedSinceTheCloseIsFollowed() {
+        var config = WMConfig()
+        config.rules = [WMRule(bundleID: "app.5", workspace: 1)]
+        var h = lastWindow(config)
+        h.close(3)
+        let closed = h.time
+        h.open(5) // homed to 1
+        h.send(.focusChanged(5, lastInput: closed - 0.4), after: 0.5)
+        #expect(h.current == 1)
+        #expect(h.focused == 5)
+    }
+
+    @Test func aZeroQuitWindowTurnsTheLongerRuleOff() {
+        var config = WMConfig()
+        config.quitActivationWindow = 0
+        var h = lastWindow(config)
+        h.close(3)
+        let closed = h.time
+        h.send(.focusChanged(1, lastInput: closed - 0.4), after: 1)
+        #expect(h.current == 1)
+    }
+
     @Test func focusOnTheSameWorkspaceIsAccepted() {
         var h = setUp()
         h.open(5)

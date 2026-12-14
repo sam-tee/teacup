@@ -16,8 +16,9 @@ enum AppEvent {
     case destroyed(WindowID)
     /// A move or resize teacup didn't ask for (the user dragging, or the app itself).
     case userFrame(WindowID, Rect)
-    /// The frame a window has after a `setFrame`, with the exact rect that was requested.
-    case frameRead(WindowID, Rect, requested: Rect)
+    /// The frame a window has after a `setFrame`, with the exact rect that was requested and
+    /// how long it took from `setFrame` to this read-back (`status`).
+    case frameRead(WindowID, Rect, requested: Rect, latency: TimeInterval)
     case minimised(WindowID, Bool)
     /// ⌘H or unhide: every window the worker knows of.
     case appHidden(Bool, [WindowID])
@@ -93,10 +94,18 @@ final class AppWorker: @unchecked Sendable {
     private var refreshPending: RefreshReason?
     private var enhancedUIWasOn = false
     private var enhancedUITimer: CFRunLoopTimer?
+    /// `AXFullScreen` as last read, for the cheap re-checks that don't need a whole scan.
+    private var lastFullscreen: [WindowID: Bool] = [:]
+
+    /// A frame request and when `setFrame` queued it, for the round-trip time in `status`.
+    private struct FrameJob {
+        var rect: Rect
+        var queued: TimeInterval
+    }
 
     /// Frame requests not yet written, newest per window (design 2.3: newer requests replace
     /// queued ones). The only state shared with the main thread.
-    private let pendingFrames = OSAllocatedUnfairLock(initialState: (frames: [WindowID: Rect](), scheduled: false))
+    private let pendingFrames = OSAllocatedUnfairLock(initialState: (frames: [WindowID: FrameJob](), scheduled: false))
 
     static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "party.samtee.TeaWM", category: "ax")
 
@@ -230,8 +239,19 @@ final class AppWorker: @unchecked Sendable {
     @discardableResult
     private func track(_ w: AXUIElement) -> WindowID? {
         let key = AXKey(element: w)
-        if let id = tracked[key] { return id }
-        guard let id = AXPrivate.windowID(of: w) else { return nil }
+        // Re-read every time: Finder's tabbed window keeps its element while its ID becomes the
+        // newly selected tab's, and a stale ID here made closing one window take a tab from
+        // another (step 4). Notifications stay registered on the element; only the ID moves.
+        guard let id = AXPrivate.windowID(of: w) else { return tracked[key] }
+        if let known = tracked[key] {
+            if known == id { return id }
+            Self.log.info("\(self.name, privacy: .public): window \(known)'s element is window \(id) now")
+            if let e = elements[known], CFEqual(e, w) { elements[known] = nil }
+            if let old = elements[id], !CFEqual(old, w) { tracked[AXKey(element: old)] = nil }
+            tracked[key] = id
+            elements[id] = w
+            return id
+        }
         // A tab coming back to AX gets a new element with a known ID: replace the old one.
         if let old = elements[id] { tracked[AXKey(element: old)] = nil }
         tracked[key] = id
@@ -255,6 +275,7 @@ final class AppWorker: @unchecked Sendable {
         lastRequested[id] = nil
         lastWrite[id] = nil
         waitingForTitle[id] = nil
+        lastFullscreen[id] = nil
     }
 
     private func teardown() {
@@ -269,7 +290,9 @@ final class AppWorker: @unchecked Sendable {
     // MARK: Reading
 
     private func facts(_ w: AXUIElement, id: WindowID) -> WindowFacts? {
-        AX.facts(w, id: id, pid: pid, bundleID: bundleID, appHidden: appHidden)
+        let f = AX.facts(w, id: id, pid: pid, bundleID: bundleID, appHidden: appHidden)
+        if let f { lastFullscreen[id] = f.isFullscreen }
+        return f
     }
 
     /// `AXWindows` as facts; nil if the app didn't answer.
@@ -300,6 +323,22 @@ final class AppWorker: @unchecked Sendable {
         perform { [self] in requestRefresh(reason) }
     }
 
+    /// Reads only `AXFullScreen` of the windows already seen, and asks for a whole re-read if
+    /// one changed. Cheap enough to poll while a window is fullscreen: leaving fullscreen may
+    /// fire nothing the other re-reads hang on (design 4.4).
+    func recheckFullscreen() {
+        perform { [self] in
+            guard subscribed, !stopped else { return }
+            for (id, w) in elements where lastFullscreen[id] != nil {
+                if let now = AX.bool(w, AX.fullScreen), now != lastFullscreen[id] {
+                    Self.log.info("\(self.name, privacy: .public): window \(id) fullscreen \(now ? "on" : "off", privacy: .public), seen by a re-check")
+                    requestRefresh(.space)
+                    return
+                }
+            }
+        }
+    }
+
     /// Coalesces: focused and main window changes come in pairs, often with an activation.
     private func requestRefresh(_ reason: RefreshReason) {
         guard subscribed else { return }
@@ -324,6 +363,7 @@ final class AppWorker: @unchecked Sendable {
             windowCreated(element)
         case kAXUIElementDestroyedNotification:
             guard let id = tracked[AXKey(element: element)] else { return }
+            Self.log.info("\(self.name, privacy: .public): AX destroyed window \(id)")
             let wasWaiting = waitingForTitle[id] != nil
             untrack(id)
             // Never reported, so nothing to take back.
@@ -411,12 +451,20 @@ final class AppWorker: @unchecked Sendable {
             userFrameTimer = nil
             let ids = userFramePending
             userFramePending = []
+            var fullscreenFlipped = false
             for id in ids {
                 guard let w = elements[id], let r = AX.frame(w) else { continue }
+                // Entering or leaving native fullscreen resizes the window; that may be the only
+                // sign of it (spike 3).
+                if let was = lastFullscreen[id], let now = AX.bool(w, AX.fullScreen), now != was {
+                    Self.log.info("\(self.name, privacy: .public): window \(id) fullscreen \(now ? "on" : "off", privacy: .public), seen on a resize")
+                    fullscreenFlipped = true
+                }
                 // The late echo of our own write, from an app that applies frames slowly.
                 if let req = lastRequested[id], r.isClose(to: req) { continue }
                 emit(.userFrame(id, r))
             }
+            if fullscreenFlipped { requestRefresh(.space) }
         }
     }
 
@@ -424,8 +472,9 @@ final class AppWorker: @unchecked Sendable {
 
     /// Queues a frame. A newer request for the same window replaces a queued one.
     func setFrame(_ id: WindowID, _ rect: Rect) {
+        let job = FrameJob(rect: rect, queued: Self.now())
         let schedule = pendingFrames.withLock { s -> Bool in
-            s.frames[id] = rect
+            s.frames[id] = job
             if s.scheduled { return false }
             s.scheduled = true
             return true
@@ -434,7 +483,7 @@ final class AppWorker: @unchecked Sendable {
     }
 
     private func drainFrames() {
-        let jobs = pendingFrames.withLock { s -> [WindowID: Rect] in
+        let jobs = pendingFrames.withLock { s -> [WindowID: FrameJob] in
             let f = s.frames
             s.frames = [:]
             s.scheduled = false
@@ -455,7 +504,8 @@ final class AppWorker: @unchecked Sendable {
         return nil
     }
 
-    private func write(_ id: WindowID, _ rect: Rect) {
+    private func write(_ id: WindowID, _ job: FrameJob) {
+        let rect = job.rect
         guard let w = element(for: id) else { return }
         lastRequested[id] = rect
         lastWrite[id] = Self.now()
@@ -466,18 +516,18 @@ final class AppWorker: @unchecked Sendable {
         AX.setSize(w, size)
         AX.setPosition(w, CGPoint(x: rect.x, y: rect.y))
         AX.setSize(w, size)
-        readBack(id, rect, attempt: 0)
+        readBack(id, rect, since: job.queued, attempt: 0)
     }
 
-    private func readBack(_ id: WindowID, _ requested: Rect, attempt: Int) {
+    private func readBack(_ id: WindowID, _ requested: Rect, since: TimeInterval, attempt: Int) {
         // Superseded by a newer request (queued or written): its own read-back will report.
-        guard lastRequested[id] == requested, pendingFrames.withLock({ $0.frames[id] }) == nil,
+        guard lastRequested[id] == requested, pendingFrames.withLock({ $0.frames[id] == nil }),
               let w = elements[id], let r = AX.frame(w) else { return }
         if r.isClose(to: requested) || attempt >= Self.rereadDelays.count {
-            emit(.frameRead(id, r, requested: requested))
+            emit(.frameRead(id, r, requested: requested, latency: Self.now() - since))
             return
         }
-        after(Self.rereadDelays[attempt]) { [self] in readBack(id, requested, attempt: attempt + 1) }
+        after(Self.rereadDelays[attempt]) { [self] in readBack(id, requested, since: since, attempt: attempt + 1) }
     }
 
     /// Writes frames now, for quit and turning the WM off: the caller blocks (with a deadline)
@@ -541,7 +591,7 @@ final class AppWorker: @unchecked Sendable {
     func focus(_ id: WindowID, done: @escaping @Sendable () -> Void) {
         perform { [self] in
             if let w = element(for: id) {
-                AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+                AX.perform(w, kAXRaiseAction)
                 AX.set(w, kAXMainAttribute, true)
                 AX.set(axApp, kAXFrontmostAttribute, true)
             } else {
@@ -553,7 +603,7 @@ final class AppWorker: @unchecked Sendable {
 
     func raise(_ id: WindowID, done: @escaping @Sendable () -> Void) {
         perform { [self] in
-            if let w = element(for: id) { AXUIElementPerformAction(w, kAXRaiseAction as CFString) }
+            if let w = element(for: id) { AX.perform(w, kAXRaiseAction) }
             done()
         }
     }

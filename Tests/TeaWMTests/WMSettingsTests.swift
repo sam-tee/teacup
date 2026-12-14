@@ -71,6 +71,7 @@ private func binding(_ s: WMSettings, _ combo: String, superModifiers: KeyCombo.
         follow_moved_window = false
         parking_sliver = 2
         close_activation_window = 0.5
+        quit_activation_window = 2
         picture_in_picture_rule = false
 
         [wm.swipe]
@@ -97,6 +98,7 @@ private func binding(_ s: WMSettings, _ combo: String, superModifiers: KeyCombo.
         #expect(!c.focusFollowsMouse && c.hoverDelay == 0.2)
         #expect(c.mouseFollowsFocus == .always && !c.followMovedWindow)
         #expect(c.parkingSliver == 2 && c.closeActivationWindow == 0.5 && !c.pictureInPictureRule)
+        #expect(c.quitActivationWindow == 2)
         #expect(st.swipeFingers == 4 && st.swipeDirection == .reversed)
         #expect(!c.skipEmpty && c.wrap)
         #expect(c.rules == [WMRule(bundleID: "com.apple.finder", titlePattern: "Info$", subrole: "AXDialog",
@@ -235,5 +237,45 @@ private func binding(_ s: WMSettings, _ combo: String, superModifiers: KeyCombo.
         for i in 1 ... 10 { feed(8, .changed, 1 + Double(i) * 0.01) }
         feed(0, .ended, 1.2)
         #expect(out == [.focus(.right), .focus(.left)])
+    }
+}
+
+@Suite struct WMStatsTests {
+    @Test func durationsReadNaturally() {
+        #expect(WMStats.duration(0.000_018) == "18 µs")
+        #expect(WMStats.duration(0.0019) == "1.9 ms")
+        #expect(WMStats.duration(0.005) == "5 ms")
+        #expect(WMStats.duration(0.31) == "310 ms")
+        #expect(WMStats.duration(1.24) == "1.2 s")
+    }
+
+    @Test func figuresAndBudgets() {
+        var s = WMStats()
+        s.recordCore(0.000_010, kind: "pointerMoved")
+        s.recordCore(0.001_900, kind: "syncWindows")
+        s.recordCore(0.000_030, kind: "tick")
+        s.recordEvent(0.003_200, kind: "refresh (activated)")
+        s.recordFrame(app: "T3 Code", latency: 0.061, reachedTarget: true)
+        s.recordFrame(app: "T3 Code", latency: 0.310, reachedTarget: true)
+        s.recordFrame(app: "Spotify", latency: 0.035, reachedTarget: true)
+        s.recordFrame(app: "Helium", latency: 0.9, reachedTarget: false) // parked: not timed
+        #expect(s.lines(axTimeouts: [:]) == [
+            "core: 3 inputs, avg 647 µs, slowest 1.9 ms (syncWindows)",
+            "app events: 1 handled, slowest 3.2 ms (refresh (activated))",
+            "frames: 4 written, round trip avg 135 ms, worst 310 ms (T3 Code), 1 short of target",
+            "slowest apps: T3 Code 2 frames, avg 186 ms, worst 310 ms; Spotify 1 frame, avg 35 ms, worst 35 ms",
+            "AX timeouts: none",
+            "budgets: core avg 100 µs, slowest 5 ms; app events 10 ms; frames avg 100 ms, worst 500 ms; AX timeouts 0: over in core avg, frames avg",
+        ])
+    }
+
+    @Test func overBudgetAndTimeoutsAreNamed() {
+        var s = WMStats()
+        s.recordCore(0.000_050, kind: "pointerMoved")
+        s.recordFrame(app: "T3 Code", latency: 0.7, reachedTarget: true)
+        let lines = s.lines(axTimeouts: ["T3 Code": 2, "Spotify": 0, "Helium": 1])
+        #expect(lines.contains("AX timeouts: T3 Code 2, Helium 1"))
+        #expect(lines.last?.hasSuffix(": over in frames avg, frames worst, AX timeouts") == true)
+        #expect(WMStats().lines(axTimeouts: [:]).contains("frames: none written yet"))
     }
 }

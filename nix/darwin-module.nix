@@ -141,6 +141,11 @@
         default = null;
         description = "Seconds after a window closes in which an app activation counts as macOS's doing (app default 0.3).";
       };
+      quit_activation_window = mkOption {
+        type = types.nullOr types.number;
+        default = null;
+        description = "The same, when the close left the workspace empty and no key was pressed or click made since, as when an app is slow to quit (app default 1.5; 0 turns it off).";
+      };
       swipe = {
         fingers = mkOption {
           type = types.ints.between 3 5;

@@ -96,10 +96,7 @@ extension WMCore {
             if w.number == currentWorkspace {
                 out.merge(rects) { a, _ in a }
             } else if let s = screen(for: w.number) {
-                for (id, r) in rects {
-                    out[id] = Rect(x: s.frame.maxX - config.parkingSliver, y: s.frame.maxY - config.parkingSliver,
-                                   width: r.width, height: r.height)
-                }
+                for (id, r) in rects { out[id] = parked(r, on: s) }
             }
         }
         if let s = screen(for: currentWorkspace) {
@@ -108,6 +105,24 @@ extension WMCore {
             }
         }
         return out
+    }
+
+    /// Where a window of a hidden workspace waits: the bottom-right corner, at its own size.
+    func parked(_ r: Rect, on s: Screen) -> Rect {
+        Rect(x: s.frame.maxX - config.parkingSliver, y: s.frame.maxY - config.parkingSliver, width: r.width, height: r.height)
+    }
+
+    /// One window's entry in `targetFrames`, laying out only its own workspace. For queries
+    /// about a single window, which the adapter makes for every window an app reports.
+    func targetFrame(of id: WindowID) -> Rect? {
+        guard let w = windows[id] else { return nil }
+        if w.isSticky {
+            guard !w.isAway, let s = screen(for: currentWorkspace) else { return nil }
+            return floatFrame(id, on: s)
+        }
+        guard let n = workspaceOf(id), let r = arrange(n)[id] else { return nil }
+        if n == currentWorkspace { return r }
+        return screen(for: n).map { parked(r, on: $0) }
     }
 
     /// The current workspace's visible floating windows, bottom to top, with the focused one

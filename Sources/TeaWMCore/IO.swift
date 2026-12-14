@@ -47,8 +47,12 @@ public enum Input: Equatable, Sendable {
 
     // MARK: Focus
 
-    /// Focus moved outside teacup (⌘-Tab, Dock, `open -a`, notification).
-    case focusChanged(WindowID)
+    /// Focus moved outside teacup (⌘-Tab, Dock, `open -a`, notification). `lastInput` is when
+    /// the user last pressed a key or clicked, on the same clock as `at`, if the adapter
+    /// knows: an activation with no input since a window closed here, leaving the workspace
+    /// empty, is macOS's doing for a little longer than the close rule's usual window
+    /// (`quitActivationWindow`).
+    case focusChanged(WindowID, lastInput: TimeInterval? = nil)
 
     // MARK: Pointer (focus follows mouse)
 

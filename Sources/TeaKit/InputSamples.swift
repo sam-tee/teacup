@@ -217,6 +217,8 @@ public struct SwipeRecogniser: Sendable {
 
 /// Counts of what gesture events decoded to, for `status`.
 public struct GestureStats: Equatable, Sendable {
+    /// Where swipes are read from: the trackpad (MultitouchSupport) or gesture events.
+    public var source = "gesture events"
     public var events: UInt64 = 0
     /// Not an NSEvent gesture at all.
     public var undecoded: UInt64 = 0
@@ -224,6 +226,10 @@ public struct GestureStats: Equatable, Sendable {
     public var byFingers: [UInt64] = Array(repeating: 0, count: 6)
     /// Samples with the swiping finger count.
     public var swipeFingerSamples: UInt64 = 0
+    /// By finger count before resting fingers were left out; 5 means five or more.
+    public var rawByFingers: [UInt64] = Array(repeating: 0, count: 6)
+    /// Fingers flagged resting, over all events.
+    public var restingTouches: UInt64 = 0
 
     public init() {}
 
@@ -231,11 +237,21 @@ public struct GestureStats: Equatable, Sendable {
         byFingers[min(max(fingers, 0), 5)] &+= 1
     }
 
+    public mutating func count(raw: Int, resting: Int) {
+        rawByFingers[min(max(raw, 0), 5)] &+= 1
+        restingTouches &+= UInt64(max(resting, 0))
+    }
+
     /// "812 events: 0 fingers 400, 2 fingers 102, 3 fingers 310"
     public var summary: String {
         var parts = byFingers.enumerated().filter { $0.element > 0 }.map { "\($0.offset)\($0.offset == 5 ? "+" : "") fingers \($0.element)" }
         if undecoded > 0 { parts.append("undecoded \(undecoded)") }
-        return "\(events) events" + (parts.isEmpty ? "" : ": " + parts.joined(separator: ", "))
+        var out = "\(source), \(events) " + (source.hasPrefix("trackpad") ? "frames" : "events") + (parts.isEmpty ? "" : ": " + parts.joined(separator: ", "))
+        if restingTouches > 0 {
+            let raw = rawByFingers.enumerated().filter { $0.element > 0 }.map { "\($0.offset)\($0.offset == 5 ? "+" : "") fingers \($0.element)" }
+            out += "; with resting fingers: " + raw.joined(separator: ", ") + "; \(restingTouches) resting"
+        }
+        return out
     }
 }
 

@@ -62,6 +62,81 @@ import Testing
         #expect(h.columns() == [[1], [2], [3]])
     }
 
+    /// With `ignore`, macOS has just slid to the window's own Space with it focused. The
+    /// strip closes up behind it, but focusing, raising or warping anything would slide back.
+    @Test func theIgnorePolicyLeavesMacOSFocusOnTheFullscreenWindow() {
+        var config = WMConfig()
+        config.rules = [WMRule(bundleID: "app.2", nativeFullscreen: .ignore)]
+        var h = Harness(config)
+        h.open(1)
+        h.open(4, resizable: false) // a floating window that would otherwise be raised
+        h.open(2)
+        h.open(3)
+        h.cmd("focus left")
+        #expect(h.focused == 2)
+        let e = h.send(.fullscreenChanged(2, isFullscreen: true))
+        #expect(e.focused.isEmpty && e.warps.isEmpty && e.raised.isEmpty && !e.clearsFocus)
+        #expect(!e.setFrames.isEmpty) // the strip closes up
+        #expect(h.focused != 2)
+        // Back from fullscreen: in its column again. Its focus is reported by the adapter.
+        h.send(.fullscreenChanged(2, isFullscreen: false))
+        #expect(h.columns() == [[1], [2], [3]])
+    }
+
+    @Test func theIgnorePolicyOnTheOnlyWindowDoesNotClearFocus() {
+        var config = WMConfig()
+        config.rules = [WMRule(bundleID: "app.1", nativeFullscreen: .ignore)]
+        var h = Harness(config)
+        h.open(1)
+        let e = h.send(.fullscreenChanged(1, isFullscreen: true))
+        #expect(e.visible.isEmpty)
+        #expect(h.focused == nil)
+    }
+
+    /// At startup the sync's own focus goes ahead: the fullscreen window has none to keep.
+    @Test func theIgnorePolicyFoundByTheStartupSyncKeepsTheStartupFocus() {
+        var config = WMConfig()
+        config.rules = [WMRule(bundleID: "app.2", nativeFullscreen: .ignore)]
+        var h = Harness(config)
+        let e = h.send(.syncWindows([facts(1), facts(2, fullscreen: true)], focused: 2))
+        #expect(h.focused == 1)
+        #expect(e.focused == [1])
+        #expect(h.columns() == [[1]])
+    }
+
+    /// The menu's Fullscreen entry: you left the fullscreen Space some way teacup didn't see,
+    /// so the window is still focused as far as the core knows. It must still be raised.
+    @Test func focusWindowRaisesAFullscreenWindowThatIsAlreadyFocused() {
+        var h = setUp()
+        h.send(.fullscreenChanged(2, isFullscreen: true))
+        #expect(h.focused == 2)
+        #expect(h.cmd("focus-window 2").raisedFullscreen == [2])
+    }
+
+    @Test func aResyncFindingAFullscreenWindowLeavesFocusAlone() {
+        var h = setUp()
+        h.send(.syncWindows([facts(1), facts(2), facts(3)], focused: 3)) // the startup sync
+        #expect(h.focused == 3)
+        let all = [facts(1), facts(2, fullscreen: true), facts(3)]
+        let e = h.send(.syncWindows(all, focused: 3)) // after wake
+        #expect(h.info(2)?.isFullscreen == true)
+        #expect(h.focused == 3)
+        #expect(e.focused.isEmpty)
+    }
+
+    @Test func atStartupTheSavedFocusWinsOverAFullscreenWindow() {
+        var before = Harness()
+        before.open(1)
+        before.open(2)
+        before.cmd("focus left")
+        var h = Harness(snapshot: before.wm.snapshot())
+        let e = h.send(.syncWindows([facts(1), facts(2, fullscreen: true)], focused: 2))
+        #expect(h.focused == 1)
+        #expect(e.focused == [1])
+        #expect(e.raisedFullscreen.isEmpty) // its Space isn't brought forward at startup
+        #expect(h.info(2)?.isFullscreen == true)
+    }
+
     @Test func aWindowAppearingFullscreenIsAPlaceholderStraightAway() {
         var h = Harness()
         h.open(1)

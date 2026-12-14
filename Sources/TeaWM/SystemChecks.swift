@@ -1,8 +1,11 @@
 import AppKit
 import Darwin
 
-/// The macOS settings and neighbours the WM depends on (design 4.10), checked at start and on
-/// wake. Each finding becomes a warning: `status`, the menu, and a one-off notification.
+/// The macOS settings and neighbours the WM depends on (design 4.10), checked at start, on
+/// wake, after a config reload, when the menu's switch is used, and every 5 s (about 0.6 ms each: a process scan and three cached preference reads). Each
+/// finding becomes a warning (`status`, the menu, and a one-off notification) and clears
+/// when the next check finds it fixed. A check costs a few preference reads and one pass over
+/// the process list.
 @MainActor
 enum SystemChecks {
     struct Finding {
@@ -21,8 +24,11 @@ enum SystemChecks {
         ]
     }
 
+    /// Another app's setting. Synchronised first so a setting fixed since the last check is
+    /// read afresh rather than from this process's cache (not yet seen to matter live).
     static func preference(_ key: String, _ domain: String) -> Any? {
-        CFPreferencesCopyAppValue(key as CFString, domain as CFString)
+        CFPreferencesAppSynchronize(domain as CFString)
+        return CFPreferencesCopyAppValue(key as CFString, domain as CFString)
     }
 
     /// On unless switched off: macOS 15 and later default to on.

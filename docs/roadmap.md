@@ -78,6 +78,8 @@ Build `TeaWMCore` first, test-first. Then build the `TeaWM` adapter.
 - Warnings: separate Spaces, edge-drag tiling, system swipes, another WM running.
 - Performance pass with Electron-heavy workspaces (T3 Code, Spotify).
 
+**Done when:** every row of `docs/testing.md` sections 5, 7 and 8, and the ⌘Q and ⌘H rows of section 4, passes by hand, with the results recorded there. After a working day with T3 Code and Spotify, `tw status` shows `budgets: … all met`, or the budgets have been changed on purpose with the numbers recorded.
+
 ## 5. Multiple monitors
 
 - Global workspaces shown on one monitor each.

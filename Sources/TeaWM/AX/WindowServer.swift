@@ -13,6 +13,14 @@ enum WindowServer {
         return Set(list.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value })
     }
 
+    /// Windows shown on the current Space, wherever they are: parked windows count, since
+    /// they're only moved off-screen. Background tabs, minimised windows and hidden apps'
+    /// windows don't.
+    static func shownWindowIDs() -> Set<WindowID> {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        return Set(list.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value })
+    }
+
     /// The front-most on-screen window under a point (global top-left coordinates). Menus, the
     /// revealed menu bar, the Dock, Spotlight and notification banners are all windows here,
     /// which is the point: hover focus mustn't fire through them.

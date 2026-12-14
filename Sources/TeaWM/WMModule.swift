@@ -27,6 +27,9 @@ public final class WMModule: NSObject, TeaModule {
     private var swipeCount = 0
     private var lastSwipe: String?
     private var pollTimer: Timer?
+    /// The slow re-check of the warnings (design 4.10).
+    private var checkTimer: Timer?
+    static let checkInterval: TimeInterval = 5
     private var observers: [NSObjectProtocol] = []
     /// Whether the last binding table had the WM's keys in it.
     private var bindingsRegistered = false
@@ -70,7 +73,8 @@ public final class WMModule: NSObject, TeaModule {
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    self.reconcile()
+                    // A reload is a natural moment to look again: you may have just fixed one.
+                    self.checkSystem()
                     if changed { self.wm?.configChanged(self.settings.core) }
                     self.subscribeInput()
                 }
@@ -94,6 +98,14 @@ public final class WMModule: NSObject, TeaModule {
                 self.checkSystem()
             }
         })
+        // Settings fixed in System Settings, or a daemon WM (yabai, Paneru) started or quit,
+        // which NSWorkspace doesn't announce.
+        let t = Timer(timeInterval: Self.checkInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkSystem() }
+        }
+        t.tolerance = 10
+        RunLoop.main.add(t, forMode: .common)
+        checkTimer = t
         checkSystem()
     }
 
@@ -102,11 +114,14 @@ public final class WMModule: NSObject, TeaModule {
         observers = []
         pollTimer?.invalidate()
         pollTimer = nil
+        checkTimer?.invalidate()
+        checkTimer = nil
         stopWM()
         started = false
     }
 
-    /// Start-up and wake checks: macOS settings and other window managers (design 4.10).
+    /// Start-up, wake, reload and periodic checks: macOS settings and other window managers
+    /// (design 4.10). Also starts or stops the WM if another one came or went.
     private func checkSystem() {
         guard let host else { return }
         for f in SystemChecks.settings() { host.warnings.set(f.id, source: "wm", f.message) }
@@ -236,6 +251,7 @@ public final class WMModule: NSObject, TeaModule {
         if !fullscreen.isEmpty { lines.append("fullscreen: " + fullscreen.map { "\($0.id) \(label($0))" }.joined(separator: ", ")) }
         lines.append("space changes seen: \(wm.spaceChanges)")
         lines.append("swipes: \(swipeCount) recognised" + (lastSwipe.map { ", last \($0)" } ?? ""))
+        lines += wm.statsLines()
         return lines
     }
 

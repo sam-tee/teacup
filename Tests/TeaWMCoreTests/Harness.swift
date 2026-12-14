@@ -24,16 +24,22 @@ func facts(_ id: WindowID, pid: Int32? = nil, bundle: String? = nil, title: Stri
 
 struct Harness {
     var wm: WMCore
+    /// The same core with the idle-input shortcut off, fed the same inputs: every test also
+    /// checks that the shortcut changes nothing.
+    var reference: WMCore
     var time: TimeInterval = 1000
     /// What the windows' frames would be after applying every setFrame.
     var applied: [WindowID: Rect] = [:]
 
     init(_ config: WMConfig = WMConfig(), screens: [Screen] = [laptop], snapshot: WMSnapshot? = nil) {
         wm = WMCore(config: config, screens: screens, snapshot: snapshot)
+        reference = wm
+        reference.skipsIdleWork = false
     }
 
-    /// Handles an input `dt` seconds after the last one, checking the invariant every input
-    /// must keep: at most one set-frame per window.
+    /// Handles an input `dt` seconds after the last one, checking the invariants every input
+    /// must keep: at most one set-frame per window, the same effects and state with and
+    /// without the idle-input shortcut, and single-window queries agreeing with the list.
     @discardableResult
     mutating func send(_ input: Input, after dt: TimeInterval = 1,
                        sourceLocation: SourceLocation = #_sourceLocation) -> [Effect] {
@@ -42,6 +48,13 @@ struct Harness {
         let ids = effects.setFrames.map(\.0)
         #expect(Set(ids).count == ids.count, "more than one set-frame for a window: \(effects)",
                 sourceLocation: sourceLocation)
+        let expected = reference.handle(input, at: time)
+        #expect(effects == expected, "the idle shortcut changed the effects of \(input)", sourceLocation: sourceLocation)
+        #expect(wm.targetFrames == reference.targetFrames && wm.snapshot() == reference.snapshot(),
+                "the idle shortcut changed the state after \(input)", sourceLocation: sourceLocation)
+        for w in wm.windowList() {
+            #expect(wm.window(w.id) == w, "window(\(w.id)) differs from windowList()", sourceLocation: sourceLocation)
+        }
         for (id, r) in effects.setFrames { applied[id] = r }
         return effects
     }

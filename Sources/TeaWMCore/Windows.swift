@@ -9,7 +9,7 @@ extension WMCore {
     mutating func windowAppeared(_ f: WindowFacts, time: TimeInterval) {
         if let o = owner(of: f.id) {
             // Already known (a late notification, or a re-read): just refresh its state.
-            update(o, from: f)
+            update(o, from: f, focus: true)
             return
         }
         adopt(f, takeFocus: true)
@@ -77,6 +77,7 @@ extension WMCore {
         }
         handled.insert(f.key)
         windows[f.id] = w
+        if lastLossTime != nil { arrivedSinceLoss.insert(f.id) }
 
         if w.isSticky {
             sticky.append(f.id)
@@ -99,7 +100,9 @@ extension WMCore {
             remember(f.id, on: w.isSticky ? currentWorkspace : target, onlyIfNone: true)
         }
 
-        if f.isFullscreen { fullscreenChanged(f.id, true) }
+        // A sync finding a window already fullscreen leaves focus alone: at startup the saved
+        // focus wins, and raising its Space would be a surprise.
+        if f.isFullscreen { fullscreenChanged(f.id, true, focus: takeFocus) }
         if f.isMinimised { minimise(f.id, time: nil) }
     }
 
@@ -116,10 +119,12 @@ extension WMCore {
     }
 
     /// Brings a known window's state in line with freshly read facts.
-    mutating func update(_ id: WindowID, from f: WindowFacts) {
+    /// - Parameter focus: whether a window found fullscreen counts as focused (a re-read after
+    ///   an event), or not (a sync).
+    mutating func update(_ id: WindowID, from f: WindowFacts, focus: Bool) {
         guard let w = windows[id] else { return }
         windows[id]?.title = f.title
-        if f.isFullscreen != w.isFullscreen { fullscreenChanged(id, f.isFullscreen) }
+        if f.isFullscreen != w.isFullscreen { fullscreenChanged(id, f.isFullscreen, focus: focus) }
         if f.isMinimised, !w.isHidden { minimise(id, time: nil) }
         if !f.isMinimised, w.isHidden { restore(id) }
     }
@@ -206,6 +211,12 @@ extension WMCore {
         forget(id, time: time)
     }
 
+    /// Arms the close rule (4.3): a window just closed, was minimised or hidden here.
+    mutating func noteLoss(_ time: TimeInterval) {
+        lastLossTime = time
+        arrivedSinceLoss = []
+    }
+
     /// Removes a window entirely and repairs focus (4.3).
     /// - Parameter time: when it closed; arms the close rule. Nil for windows a sync found gone.
     mutating func forget(_ id: WindowID, time: TimeInterval?) {
@@ -230,9 +241,10 @@ extension WMCore {
         sent[id] = nil
         handled.remove(w.key)
         forgetFocus(id)
+        arrivedSinceLoss.remove(id)
         if hover?.window == id { hover = nil }
 
-        if let time, n == currentWorkspace { lastLossTime = time }
+        if let time, n == currentWorkspace { noteLoss(time) }
         if wasFocused { refocus(after: n, near: near) }
     }
 
@@ -286,7 +298,7 @@ extension WMCore {
             // Sticky windows stay in the sticky list; layout skips them while away.
             let was = wasFocused(id, on: currentWorkspace)
             forgetFocus(id)
-            if let time { lastLossTime = time }
+            if let time { noteLoss(time) }
             if was { refocus(after: currentWorkspace, near: nil) }
             return
         }
@@ -304,7 +316,7 @@ extension WMCore {
         }
         withWorkspace(n) { $0.away.append(entry) }
         forgetFocus(id)
-        if let time, n == currentWorkspace { lastLossTime = time }
+        if let time, n == currentWorkspace { noteLoss(time) }
         if wasFocused { refocus(after: n, near: near) }
     }
 
@@ -331,18 +343,26 @@ extension WMCore {
 
     // MARK: - Native fullscreen (4.4)
 
-    mutating func fullscreenChanged(_ id: WindowID, _ on: Bool) {
+    /// - Parameter focus: whether a window entering fullscreen counts as focused, since you
+    ///   just made it fullscreen. Not for windows a sync finds already fullscreen.
+    mutating func fullscreenChanged(_ id: WindowID, _ on: Bool, focus: Bool = true) {
         guard let o = owner(of: id), let w = windows[o], w.isFullscreen != on else { return }
         windows[o]?.isFullscreen = on
         sent[o] = nil
         if w.fullscreenPolicy == .ignore {
-            if on, !w.isHidden { moveAway(o, time: nil) }
+            if on, !w.isHidden {
+                // Focus here moves on to a neighbour, but macOS has just put you on the
+                // window's own Space: focusing or raising anything now would pull you back.
+                // Not for a sync, whose own focus (startup) goes ahead as usual.
+                moveAway(o, time: nil)
+                if focus { step.keepMacOSFocus = true }
+            }
             if !on, !w.isHidden { comeBack(o) }
             return
         }
         // Placeholder: the column stays as an empty slot (layout skips the window), and the
         // window counts as focused on its workspace, since you just made it fullscreen.
-        if on {
+        if on, focus {
             if workspaceOf(o) == currentWorkspace || w.isSticky {
                 setFocus(o, reason: .external)
             } else if let n = workspaceOf(o) {

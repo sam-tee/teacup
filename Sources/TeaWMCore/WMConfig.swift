@@ -174,6 +174,10 @@ public struct WMConfig: Equatable, Sendable {
     public var parkingSliver: Double = 1
     /// How soon after a window closes an app activation counts as macOS's doing (design 4.3).
     public var closeActivationWindow: TimeInterval = 0.3
+    /// The close rule for activations with no key press or click since the window closed,
+    /// when that left the workspace empty, and to a window that was already there (⌘Q when
+    /// the app takes a while to exit). 0 turns this longer window off.
+    public var quitActivationWindow: TimeInterval = 1.5
 
     public var rules: [WMRule] = []
     /// The built-in picture-in-picture rule (`WMRule.pictureInPicture`).
@@ -202,6 +206,7 @@ public struct WMConfig: Equatable, Sendable {
         if hoverDelay < 0 { out.append("hover_delay: can't be negative") }
         if parkingSliver < 1 { out.append("parking_sliver: macOS needs at least 1 point on screen") }
         if closeActivationWindow < 0 { out.append("close_activation_window: can't be negative") }
+        if quitActivationWindow < 0 { out.append("quit_activation_window: can't be negative") }
         for (i, r) in rules.enumerated() {
             out += r.problems().map { "rules[\(i)].\($0)" }
         }

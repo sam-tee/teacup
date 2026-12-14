@@ -73,6 +73,24 @@ import Testing
         #expect(click.frames[2] == col(-280, 1120))
     }
 
+    /// With padding, a column can be wholly on the display but partly outside the area. Hover
+    /// focuses it without scrolling, and the next input scrolls it in: pointer moves too,
+    /// which the idle shortcut must not skip.
+    @Test func aColumnJustOutsideThePaddingScrollsOnTheNextMove() {
+        var config = WMConfig()
+        config.outerPadding = 20
+        var h = Harness(config)
+        for id: WindowID in 1 ... 3 { h.open(id) }
+        h.readBack(2, rect(840, 20, 830, 1010)) // 2 won't go narrower than 830
+        #expect(h.frame(2) == rect(10, 20, 830, 1010))
+        h.send(.pointerMoved(Point(x: 400, y: 500)))
+        let tick = h.send(.tick, after: 0.12)
+        #expect(tick.focused == [2])
+        #expect(tick.frames.isEmpty)
+        let move = h.send(.pointerMoved(Point(x: 410, y: 500)), after: 0.05)
+        #expect(move.frames[2] == rect(20, 20, 830, 1010))
+    }
+
     /// A command on the hover-focused column scrolls it into view as usual.
     @Test func aCommandAfterHoverScrolls() {
         var h = Harness()

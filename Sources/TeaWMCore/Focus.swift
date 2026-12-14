@@ -3,7 +3,7 @@ import Foundation
 // Focus that teacup didn't start: external changes, hover and clicks (design 4.3).
 
 extension WMCore {
-    mutating func externalFocus(_ id: WindowID, time: TimeInterval) {
+    mutating func externalFocus(_ id: WindowID, lastInput: TimeInterval? = nil, time: TimeInterval) {
         // Unknown windows (unmanaged panels, a tab the adapter hasn't matched yet) are none of
         // our business.
         guard let o = owner(of: id) else {
@@ -21,11 +21,19 @@ extension WMCore {
 
         // The close rule: just after a window closed (or was minimised) here, macOS activates
         // some other app, often one parked on another workspace. That's not you: stay, and put
-        // focus back on this workspace.
-        if target != currentWorkspace, let lost = lastLossTime, time - lost <= config.closeActivationWindow {
-            step.refocus = true
-            step.reason = .windowGone
-            return
+        // focus back on this workspace. An app that takes a while to quit after closing its
+        // window can make macOS do this later. If that left the workspace empty, nothing was
+        // pressed or clicked since, and the window was already there, it still isn't you.
+        if target != currentWorkspace, let lost = lastLossTime {
+            let since = time - lost
+            let quiet = lastInput.map { $0 < lost } ?? false
+            if since <= config.closeActivationWindow
+                || (quiet && since <= config.quitActivationWindow && focusedWindow == nil && !arrivedSinceLoss.contains(id))
+            {
+                step.refocus = true
+                step.reason = .windowGone
+                return
+            }
         }
 
         if w.isHidden { restore(id) }
@@ -93,12 +101,37 @@ extension WMCore {
 
     mutating func screensChanged(_ new: [Screen]) {
         guard !new.isEmpty else { return }
+        let before = workspaces.map { screen(for: $0.number) }
         screens = new
         let ids = Set(new.map(\.id))
         for i in workspaces.indices where !ids.contains(workspaces[i].screen) {
             workspaces[i].screen = new[0].id
         }
+        // Only where the display really changed: a wake with the same display leaves a
+        // centred strip or a window hanging off the edge alone.
+        for n in 1 ... Self.workspaceCount {
+            guard let s = screen(for: n), let old = before[n - 1], old != s else { continue }
+            // Columns are fractions of the area (plus their share of the gaps), so scaling the
+            // view by the same factor keeps the same columns in view. Then don't leave empty
+            // space on the right, as after a close.
+            let was = area(old).width + config.gaps
+            if was > 0 {
+                let factor = (area(s).width + config.gaps) / was
+                withWorkspace(n) { $0.viewOffset = ($0.viewOffset * factor).rounded() }
+            }
+            pullBack(workspace: n)
+            // Floating windows that would now be off the visible frame come back inside it.
+            for id in ws(n).floating { clampFloatFrame(id, into: s) }
+            if n == currentWorkspace {
+                for id in sticky { clampFloatFrame(id, into: s) }
+            }
+        }
         // macOS moves windows around on display changes: send everything again.
         sent = [:]
+    }
+
+    private mutating func clampFloatFrame(_ id: WindowID, into s: Screen) {
+        guard let f = windows[id]?.floatFrame, !s.visibleFrame.contains(f) else { return }
+        windows[id]?.floatFrame = f.clamped(into: s.visibleFrame).rounded()
     }
 }

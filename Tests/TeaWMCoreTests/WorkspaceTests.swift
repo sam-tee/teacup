@@ -174,6 +174,67 @@ import Testing
     }
 }
 
+@Suite struct ScreenChangeTests {
+    /// Three ½ columns with 2 and 3 in view.
+    private func threeColumns() -> Harness {
+        var h = Harness()
+        for id: WindowID in 1 ... 3 { h.open(id) }
+        return h
+    }
+
+    @Test func aWiderScreenKeepsTheSameColumnsInView() {
+        var h = threeColumns()
+        #expect(h.wm.viewOffset(workspace: 1) == 840)
+        let e = h.send(.screensChanged([Screen(id: 1, frame: rect(0, 0, 2000, 1200))]))
+        #expect(e.frames[2] == rect(0, 0, 1000, 1200))
+        #expect(e.frames[3] == rect(1000, 0, 1000, 1200))
+        #expect(h.wm.viewOffset(workspace: 1) == 1000)
+    }
+
+    @Test func aShownDockRetilesIntoTheVisibleFrame() {
+        var h = Harness()
+        h.open(1)
+        h.open(2)
+        // The Dock on the left, 80 pt wide.
+        let docked = Screen(id: 1, frame: laptop.frame, visibleFrame: rect(80, 0, 1600, 1050))
+        let e = h.send(.screensChanged([docked]))
+        #expect(e.frames == [1: rect(80, 0, 800, 1050), 2: rect(880, 0, 800, 1050)])
+        // Hidden again: back to the whole screen.
+        #expect(h.send(.screensChanged([laptop])).frames == [1: col(0, 840), 2: col(840, 840)])
+    }
+
+    @Test func aNarrowerScreenPullsTheStripBack() {
+        var h = threeColumns()
+        h.cmd("centre") // 3 in the middle, empty space on its right
+        #expect(h.wm.viewOffset(workspace: 1) == 1260)
+        h.send(.screensChanged([Screen(id: 1, frame: rect(0, 0, 1440, 900))]))
+        // Scaled to 1080, then pulled back so 3 ends at the right edge.
+        #expect(h.wm.viewOffset(workspace: 1) == 720)
+        #expect(h.frame(3) == rect(720, 0, 720, 900))
+    }
+
+    /// Wake re-sends everything but moves nothing: a centred strip stays centred.
+    @Test func theSameScreenAgainChangesNoTarget() {
+        var h = threeColumns()
+        h.cmd("centre")
+        let before = h.wm.targetFrames
+        let e = h.send(.screensChanged([laptop]))
+        #expect(e.frames == before)
+        #expect(h.wm.viewOffset(workspace: 1) == 1260)
+    }
+
+    @Test func floatingWindowsOffTheNewScreenComeBackOnIt() {
+        var h = Harness()
+        h.open(1)
+        h.open(2, title: "Picture in Picture", frame: rect(1260, 800, 400, 225))
+        h.open(3, resizable: false, frame: rect(0, 0, 400, 300)) // centred at (640, 375)
+        let small = Screen(id: 1, frame: rect(0, 0, 1440, 900))
+        h.send(.screensChanged([small]))
+        #expect(h.frame(2) == rect(1040, 675, 400, 225))
+        #expect(h.frame(3) == rect(640, 375, 400, 300)) // still inside: left where it is
+    }
+}
+
 @Suite struct FloatingTests {
     @Test func fixedSizeWindowsFloatAndOpenCentred() {
         var h = Harness()

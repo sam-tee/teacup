@@ -56,7 +56,7 @@ extension WMCore {
         for f in list {
             if let o = owner(of: f.id) {
                 if o != f.id { rename(o, to: f.id) }
-                update(f.id, from: f)
+                update(f.id, from: f, focus: false)
             } else {
                 adopt(f, takeFocus: false)
             }
@@ -188,7 +188,13 @@ extension WMCore {
     public func knows(_ id: WindowID) -> Bool { owner(of: id) != nil }
 
     public func window(_ id: WindowID) -> WindowInfo? {
-        guard let o = owner(of: id), let w = windows[o] else { return nil }
+        guard let o = owner(of: id) else { return nil }
+        return info(o, frame: targetFrame(of: o))
+    }
+
+    /// One window's description, with its target frame worked out by the caller.
+    func info(_ o: WindowID, frame: Rect?) -> WindowInfo? {
+        guard let w = windows[o] else { return nil }
         let loc = locate(o)
         var column: Int?, row: Int?
         if case .tiled(_, let c, let r)? = loc { (column, row) = (c, r) }
@@ -200,7 +206,7 @@ extension WMCore {
                           layout: w.isFloating ? .floating : .tiled, isSticky: w.isSticky,
                           isMinimised: w.isHidden, isFullscreen: w.isFullscreen,
                           isFocused: focusedWindow == o, column: column, row: row,
-                          frame: targetFrames[o], tabs: w.tabs)
+                          frame: frame, tabs: w.tabs)
     }
 
     /// Every managed window, by workspace, then column and row, then floating; sticky last.
@@ -210,7 +216,8 @@ extension WMCore {
             ids += w.columns.flatMap(\.windows) + w.floating + w.away.map(\.id)
         }
         ids += sticky
-        return ids.compactMap(window)
+        let targets = targetFrames
+        return ids.compactMap { info($0, frame: targets[$0]) }
     }
 
     public func workspaceList() -> [WorkspaceInfo] {

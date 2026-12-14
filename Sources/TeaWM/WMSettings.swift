@@ -83,6 +83,7 @@ public struct WMSettings: Equatable, Sendable {
         if let v = r.bool("follow_moved_window") { c.followMovedWindow = v }
         if let v = r.double("parking_sliver", in: 1 ... 40) { c.parkingSliver = v }
         if let v = r.double("close_activation_window", in: 0 ... 5) { c.closeActivationWindow = v }
+        if let v = r.double("quit_activation_window", in: 0 ... 5) { c.quitActivationWindow = v }
         if let v = r.bool("picture_in_picture_rule") { c.pictureInPictureRule = v }
 
         r.table("swipe") { t in
@@ -214,6 +215,7 @@ public struct WMSettings: Equatable, Sendable {
         picture_in_picture_rule = true  # PiP windows float on every workspace
         # parking_sliver = 1            # points left on screen; macOS needs at least 1
         # close_activation_window = 0.3 # seconds after a close in which an app activation is macOS's
+        # quit_activation_window = 1.5  # the same, if it emptied the workspace and nothing was pressed since; 0 is off
 
         [wm.swipe]
         fingers = 3
