@@ -1,167 +1,132 @@
-# teacup: switching dendrix over
+# nix-darwin module
 
-How to move `mba` from mac-utils and Paneru to teacup: one module for both of teacup's halves, mapped from what dendrix sets today, then the switch, the way back, and retiring mac-utils. You apply it; nothing here has touched dendrix.
+If you manage your Mac with [nix-darwin](https://github.com/nix-darwin/nix-darwin), teacup's module installs the app, starts it at login, puts its CLI on your `PATH` and writes your config, checked at build time. This is the recommended way to run teacup day to day.
 
-**Checked:** the module below was evaluated against this repo's nix-darwin module with dendrix's `vars/workspaces.nix` and `keybinds.super = ["ctrl" "cmd"]`, and its generated `config.toml` passed `config check` both combined (`teacup`) and with `split = true` (`tea-wm`, `tea-utils`, and `teacup` for clashes across the two). With `split = true`, a `wm.bindings.super-p` failed the build on `colour.hotkey`, as it should.
+## What it does
 
-## What moves where
+On every `darwin-rebuild switch`, the module:
 
-| dendrix today | teacup |
-| --- | --- |
-| `services.mac-utils.enable` (`modules/gui/mac-utils.nix`, a `darwin.default`) | `services.teacup.enable`, utilities on |
-| `hotkeys.clipboard = "ctrl-shift-v"` | `clipboard.hotkey = "ctrl-shift-v"` (also the default) |
-| `clipboard.search_mode = "fuzzy"` | the same |
-| `caps_lock = { enabled = true; tap = "escape"; hold = super; }` | the same, with `hold = "super"`, which follows `keys.super` |
-| `keybinds."${super}-enter"` … `-z` | `keybinds.super-enter` … `super-z`, the same commands |
-| (new) | `keybinds.super-s`: an area to the clipboard; `super-shift-s`: the screenshot toolbar. With `super` = ctrl-cmd, the WM's `super-shift-3`/`4` (move-to-workspace) shadow macOS's ⌃⌘⇧3/4 clipboard screenshots. Both need Screen Recording for the app that runs keybinds (`Teacup.app`, or `TeaUtils.app` in the pair), which the colour picker needs anyway |
-| mac-utils' defaults: colour picker on `ctrl-cmd-p`, hex; reverse scroll on; no suspend or cleaner hotkey | teacup's defaults are the same |
-| `services.paneru` (`modules/de/macos/paneru.nix`, in `mba`'s `modules`) | `services.teacup.wm`: presets `["1/2"]`, `ctrl-1…9` / `ctrl-shift-1…9`, home rules from `self.workspaceApps`. Focus follows mouse, mouse follows focus (lazy), three-finger swipes, zero gaps, PiP floating and the `super` keys are teacup's defaults |
-| `config.keybinds.super` (`options/darwin/keybinds.nix`) | `keys.super`, joined with `-` |
+1. **picks the app** from the parts you enable (see [Which app](#which-app));
+2. **installs it** to `~/Applications`, signed with your Apple Development identity, and starts it. A rebuild that doesn't change the app leaves it running;
+3. **adds a login agent** so it starts when you log in;
+4. **puts the CLI on your `PATH`** (`teacup`, `tea-wm` or `tea-utils`);
+5. **writes `~/.config/teacup/config.toml`** from `services.teacup.settings`, as a link into the nix store. The running app sees the new link and reloads it. A hand-written config already there is moved aside to `config.toml.bak`, once.
 
-Not carried over: Paneru's `super-tab` / `super-shift-tab` (next display), which wait for teacup's multi-monitor step; mac-utils' second menubar icon for the last copy.
+The config is checked with `config check` while building, so a typo, an unknown key or two bindings on the same keys fail `darwin-rebuild` instead of turning up as a problem in the running app.
 
-**T3 Code's home rule:** `vars/workspaces.nix` matches it as `com.github.Electron` with the title `^T3 Code( \(Beta\))?$`, which is what Paneru saw. Testing teacup found the installed T3 Code has its own bundle ID, `com.t3tools.t3code`, and titles its window with the thread name (`dev-config.toml` uses that). The module maps `workspaceApps` as it is, so that rule may never match. If T3 Code doesn't land on workspace 4, change the entry in `vars/workspaces.nix` to `{bundleId = "com.t3tools.t3code";}` (that changes AeroSpace's and Paneru's rules too), or override the rule here. Check with `teacup wm windows` which bundle ID it reports.
+## Requirements
 
-## 1. The flake input
+- nix-darwin with `system.primaryUser` set (or set `services.teacup.user`).
+- An *Apple Development* signing identity in that user's login keychain, or another identity named in `signingIdentity`. See [Getting started › Requirements](getting-started.md#requirements).
 
-In `flake.nix`, next to `mac-utils` (which stays until section 6):
+## Setting it up
+
+Add teacup to your flake's inputs:
 
 ```nix
-teacup = {
-  url = "git+ssh://forgejo@git.samtee.uk/Cuppa/teacup.git";
+inputs.teacup = {
+  url = "git+https://git.samtee.uk/Cuppa/teacup.git";
   inputs.nixpkgs.follows = "nixpkgs";
 };
 ```
 
-teacup isn't pushed yet; push it first (it's yours to do), or try it from the checkout with `url = "git+file:///Users/sam/Projects/teacup";`. Then `nix flake update teacup`.
-
-## 2. The module
-
-`modules/de/macos/teacup.nix`:
+Then import the module and enable it in your darwin configuration:
 
 ```nix
-{
-  inputs,
-  self,
-  ...
-}: {
-  flake.modules.darwin.teacup = {
-    config,
-    lib,
-    ...
-  }: let
-    inherit (lib) concatLists concatStringsSep listToAttrs mapAttrs' mapAttrsToList nameValuePair optionalAttrs range toInt;
-    # ctrl-1 = "workspace 1" … ctrl-shift-9 = "move-to-workspace 9", as in paneru.nix.
-    workspaceKeys = prefix: command:
-      range 1 9
-      |> map (i: nameValuePair "${prefix}-${toString i}" "${command} ${toString i}")
-      |> listToAttrs;
-  in {
-    imports = [inputs.teacup.darwinModules.default];
-    services.teacup = {
-      enable = true;
-      # Both modules give the combined Teacup.app. `split = true` gives TeaWM.app and
-      # TeaUtils.app instead: two processes and two Accessibility grants, and TeaUtils
-      # runs the keybinds.
-      # split = true;
-      settings = {
-        keys.super = concatStringsSep "-" config.keybinds.super;
+{inputs, ...}: {
+  imports = [inputs.teacup.darwinModules.default];
 
-        # From mac-utils.nix. `super-…` follows keys.super, as `${super}-…` did there.
-        keybinds = mapAttrs' (key: nameValuePair "super-${key}") {
-          enter = "open -a Ghostty";
-          e = "open -a Finder";
-          b = "open -a Helium";
-          t = ''open -a "T3 Code (Beta)"'';
-          z = "open -a Zed";
-        }
-        // {
-          # New: super-shift-3/4 move windows, which shadows macOS's ⌃⌘⇧3/4.
-          super-s = "screencapture -i -c"; # an area to the clipboard, as ⌃⌘⇧4
-          super-shift-s = "open -a Screenshot"; # the screenshot toolbar, as ⌘⇧5
-        };
-
-        # From paneru.nix. Focus follows mouse, three-finger swipes, zero padding and the
-        # super-h/j/k/l, shift, m, r, f, v, period and comma keys are teacup's defaults;
-        # paneru's super-tab keys wait for multiple monitors (roadmap step 5).
-        wm = {
-          width_presets = ["1/2"];
-          bindings = workspaceKeys "ctrl" "workspace" // workspaceKeys "ctrl-shift" "move-to-workspace";
-          rules =
-            self.workspaceApps
-            |> mapAttrsToList (workspace:
-              map ({
-                bundleId,
-                titleRegex ? null,
-              }:
-                {
-                  bundle = bundleId;
-                  workspace = toInt workspace;
-                }
-                // optionalAttrs (titleRegex != null) {title = titleRegex;}))
-            |> concatLists;
-        };
-
-        # From mac-utils.nix: hotkeys.clipboard is clipboard.hotkey here.
-        clipboard = {
-          hotkey = "ctrl-shift-v";
-          search_mode = "fuzzy";
-        };
-        caps_lock = {
-          enabled = true;
-          tap = "escape";
-          hold = "super";
-        };
-        # mac-utils' defaults, which you never changed: colour.hotkey = "ctrl-cmd-p" (super-p),
-        # colour.format = "hex", reverse mouse scroll on, no suspend or cleaner hotkey.
+  services.teacup = {
+    enable = true;
+    settings = {
+      keys.super = "ctrl-cmd";
+      keybinds = {
+        super-enter = "open -a Terminal";
+        super-b = ''open -a "Safari"'';
       };
+      wm = {
+        width_presets = ["1/2" "1"];
+        bindings.ctrl-1 = "workspace 1";
+        rules = [
+          {
+            bundle = "com.apple.Terminal";
+            workspace = 3;
+          }
+        ];
+      };
+      clipboard.search_mode = "fuzzy";
+      caps_lock.enabled = true;
+    };
+  };
+
+  # The macOS settings teacup's window manager needs (see Getting started).
+  system.defaults = {
+    spaces.spans-displays = false; # "Displays have separate Spaces" on (the macOS default)
+    WindowManager.EnableTilingByEdgeDrag = false;
+    trackpad = {
+      TrackpadThreeFingerHorizSwipeGesture = 0;
+      TrackpadThreeFingerVertSwipeGesture = 0;
     };
   };
 }
 ```
 
-Both modules on gives the combined `Teacup.app` (one process, one Accessibility grant). For the pair, uncomment `split = true`: `TeaWM.app` and `TeaUtils.app`, two grants, and a crash in one leaves the other running. The config is the same file either way; with the pair, `TeaUtils.app` runs the keybinds.
+Apply it with `sudo darwin-rebuild switch --flake .`, then grant the permissions as in [Getting started › Permissions](getting-started.md#permissions). macOS never asks for them itself. Check everything with:
 
-## 3. The host and mac-utils' module
+```sh
+teacup status
+```
 
-- `hosts/mba.nix`: `modules = ["teacup" "xcode"];` (`paneru` out; teacup's WM won't run next to Paneru).
-- `modules/gui/mac-utils.nix`: delete it. It's a `darwin.default`, so leaving it would run mac-utils next to teacup, and teacup's utilities stay off while mac-utils runs.
+Later changes go the same way: edit `settings`, rebuild, and the running app picks up the new config.
 
-`darwin-rebuild build --flake .#mba` should now build. It runs `config check` on the generated file, so a typo or a clash fails here.
+## Which app
 
-## 4. The switch
+| `wm.enable` | `utils.enable` | `split` | Installs |
+| --- | --- | --- | --- |
+| `true` | `true` | `false` | Teacup.app (the default) |
+| `true` | `true` | `true` | TeaWM.app and TeaUtils.app |
+| `true` | `false` | | TeaWM.app |
+| `false` | `true` | | TeaUtils.app |
 
-1. Stop the dev apps if they're running (Ctrl-C in their terminals): `Teacup.app` won't start next to `TeaWM Dev` or `TeaUtils Dev`.
-2. Quit mac-utils, so its Caps Lock mapping comes off cleanly: `mac-utils quit`.
-3. `sudo darwin-rebuild switch --flake .#mba`. Activation removes Paneru's and mac-utils' login agents, installs `~/Applications/Teacup.app` signed with your Apple Development identity, links `~/.config/teacup/config.toml` into the store and starts it. If Paneru is still running, teacup's WM starts within 5 s of it going (`pkill -x paneru` if it lingers).
-4. **Grants**, in System Settings › Privacy & Security, for *Teacup* (it's never prompted for):
-   - **Accessibility:** switch it on. The WM, the key bindings and Caps Lock start within 3 s, with no restart. With `split = true`, *TeaWM* and *TeaUtils* each need it, and the launcher keys work only once *TeaUtils* has it (it runs them).
-   - **Screen & System Audio Recording:** add it with + and switch it on, for the colour picker. macOS may ask to quit and reopen it: `teacup quit; open -g ~/Applications/Teacup.app`.
-5. Check:
+The split pair runs as two processes, so a crash in one leaves the other running, at the cost of two Accessibility grants. When you change which apps you want, the ones no longer wanted are quit first.
 
-   ```sh
-   teacup status          # modules wm and utils, accessibility yes, no warning: lines
-   teacup status | grep -E 'keybinds|caps lock|colour|gestures'
-   teacup config check ~/.config/teacup/config.toml
-   ```
+## Options
 
-   Then ⌃⌘↩ opens Ghostty, Caps Lock + `h` moves focus, ⌃⇧V opens the clipboard history, ⌃⌘P the colour picker, and a three-finger swipe switches column.
-6. **Clipboard history** (optional, once): `teacup clip import-mac-utils` copies mac-utils' history in. It reads a copy of mac-utils' files and refuses while mac-utils runs.
+All under `services.teacup`.
 
-## 5. Rolling back
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `enable` | `false` | Install and run teacup. |
+| `wm.enable` | `true` | Include the window manager. |
+| `utils.enable` | `true` | Include the utilities. |
+| `split` | `false` | With both on, install TeaWM.app and TeaUtils.app instead of Teacup.app. |
+| `user` | `system.primaryUser` | The user whose `~/Applications`, config and login session it's set up for. |
+| `signingIdentity` | `null` | The codesign identity to sign with. `null` picks the first *Apple Development* identity. |
+| `launchAtLogin` | `true` | Start the app(s) when you log in. |
+| `settings` | `{}` | The config, as nix. See below. |
+| `configFile` | (read-only) | The checked `config.toml` generated from `settings`. |
 
-teacup keeps running after its module is gone (activation only installs it), so quit it first:
+## settings
 
-1. `teacup quit`. Its Caps Lock mapping comes off and every window comes back on screen.
-2. Revert the dendrix change (`git revert`, or put back `paneru` in `mba`'s modules and `modules/gui/mac-utils.nix`), then `sudo darwin-rebuild switch --flake .#mba`. Paneru and mac-utils start from their agents.
-3. Optionally remove `~/Applications/Teacup.app`, `~/.local/bin/teacup` and `~/.config/teacup/`. The clipboard history in `~/.local/share/teacup/` is teacup's own; mac-utils' was never written to.
+`settings` mirrors the TOML config: each section is an attribute set, with the same names and the same defaults. The [configuration reference](configuration.md) describes every key. Every section is typed, so a wrong type fails evaluation.
 
-If you only want the utilities back on mac-utils for a while, starting mac-utils is enough: teacup's utilities stop within 5 s and leave its Caps Lock mapping alone, and the WM carries on.
+A few things work slightly differently in nix:
 
-## 6. Archiving mac-utils
+- **Combos with a `-` are plain attribute names:** `keybinds.super-enter = "…";`.
+- **Double quotes in a command:** use `''…''` strings, as in `super-b = ''open -a "Safari"'';`.
+- **`wm.rules`** is a list of attribute sets. Fields you leave out stay out of the TOML.
+- **`wm.pins`** takes workspace numbers as strings: `wm.pins."2" = "external";`.
+- **Unknown keys fail the build:** in a typed section when nix evaluates it, and anywhere else (an unknown section, say) at `config check`.
+- **With `split = true`,** the config is also checked by `teacup config check`, which sees both apps' sections, so a utility hotkey on a key the window manager uses fails the build too.
 
-After a week or so on teacup:
+## Caps Lock and `remapCapsLockToEscape`
 
-1. In dendrix, drop the `mac-utils` flake input and `nix flake lock`.
-2. Remove what mac-utils left: `~/Applications/MacUtils.app`, `~/.config/mac-utils/`, and, once you've imported it or decided not to, `~/.local/share/mac-utils/`.
-3. On Forgejo, archive `Cuppa/mac-utils` (its settings, *Danger Zone* › *Archive this repository*). teacup's README and design keep the history of what came from it.
+nix-darwin's `system.keyboard.remapCapsLockToEscape` can stay on. While teacup's Caps Lock tap-hold is on, teacup's mapping replaces it, and puts it back when it comes off (when you switch it off or quit). If activation re-applies the Escape mapping, teacup puts its own back within 15 seconds.
+
+## Removing it
+
+teacup keeps running after you remove the module, so quit it first:
+
+1. `teacup quit`. Every window comes back on screen, and any Caps Lock mapping teacup replaced comes back.
+2. Remove `services.teacup` (or set `enable = false`) and rebuild.
+3. Optionally delete `~/Applications/Teacup.app` (or the split apps), `~/.config/teacup/`, the clipboard history in `~/.local/share/teacup/`, and the state in `~/.local/state/teacup/` (or `tea-wm`, `tea-utils`).
