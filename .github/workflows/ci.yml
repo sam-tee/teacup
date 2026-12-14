@@ -1,0 +1,40 @@
+# Builds all three apps, runs every test and lints the scripts, on every push to main and on
+# pull requests. The code lives on git.samtee.uk/Cuppa/teacup; this runs on the GitHub mirror.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the run it supersedes.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and test
+    # Apple silicon. The apps need macOS 15 or later.
+    runs-on: macos-15
+    # The toolchain comes from cache.nixos.org (about 1.7 GiB); the build and tests take
+    # minutes. Hitting this means something is building the toolchain from source.
+    timeout-minutes: 60
+    steps:
+      # Action versions are pinned; bump them from time to time (and check their changelogs).
+      - uses: actions/checkout@v7.0.1
+
+      # No nix store cache: everything but teacup itself is substituted from cache.nixos.org,
+      # which is quicker and simpler than restoring several GiB from the Actions cache.
+      - uses: cachix/install-nix-action@v32.1.1
+        with:
+          github_access_token: ${{ github.token }}
+
+      - name: Build the apps and run the tests
+        run: nix build .#all --print-build-logs
+
+      - name: Flake checks (every package, and shellcheck on the scripts)
+        run: nix flake check --print-build-logs

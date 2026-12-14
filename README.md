@@ -19,8 +19,7 @@ teacup comes as one app, **Teacup.app**, or as **TeaWM.app** (window manager onl
 ## Requirements
 
 - A Mac with Apple silicon, running macOS 15 or later.
-- [Nix](https://nixos.org/download) with flakes enabled.
-- An *Apple Development* signing identity (free with an Apple ID, from Xcode › Settings › Accounts), so macOS keeps teacup's permissions across updates.
+- To build it yourself (not needed for a [release](docs/getting-started.md#install-a-release)): [Nix](https://nixos.org/download) with flakes enabled, and an *Apple Development* signing identity (free with an Apple ID, from Xcode › Settings › Accounts), so macOS keeps teacup's permissions across updates.
 - For the window manager: *Displays have separate Spaces* on, *Drag windows to screen edges to tile* off, and macOS's own three-finger swipes off. See [Requirements](docs/getting-started.md#requirements).
 
 ## Getting started
@@ -32,6 +31,8 @@ nix run 'git+https://git.samtee.uk/Cuppa/teacup.git#install'
 ```
 
 This builds Teacup.app, signs it, installs it to `~/Applications`, links the `teacup` command into `~/.local/bin`, and starts it.
+
+Or [install a release](docs/getting-started.md#install-a-release): ready-built apps to download, with no nix or certificate needed.
 
 **2. Grant permissions.** teacup appears in the menu bar. It never prompts for permissions itself, so open System Settings › Privacy & Security and switch it on under:
 

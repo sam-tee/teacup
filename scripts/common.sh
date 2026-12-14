@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Helpers shared by install.sh and dev.sh. Sourced, not run.
+# Helpers shared by install.sh, dev.sh and release.sh. Sourced, not run.
 #
 # The app table must match AppSpec in Sources/TeaKit/AppSpec.swift.
 
@@ -77,10 +77,14 @@ signing_identity() {
   echo "$identity"
 }
 
-# sign_app IDENTITY APP: signed with the hardened runtime, as macOS expects of an app that asks
-# for Accessibility. A stable identity at a fixed path keeps the grant across rebuilds.
+# sign_app IDENTITY APP [TIMESTAMP]: signed with the hardened runtime, as macOS expects of an app
+# that asks for Accessibility. A stable identity at a fixed path keeps the grant across rebuilds.
+# TIMESTAMP is codesign's timestamp flag: `--timestamp=none` (the default, for local installs,
+# which then need no network) or `--timestamp` for a release, which notarisation requires and
+# which keeps the signature valid after the certificate expires. These are the only signing
+# flags; install.sh, dev.sh and release.sh all sign through here.
 sign_app() {
-  /usr/bin/codesign --force --options runtime --timestamp=none --sign "$1" "$2"
+  /usr/bin/codesign --force --options runtime "${3:---timestamp=none}" --sign "$1" "$2"
   /usr/bin/codesign --verify --strict "$2"
 }
 

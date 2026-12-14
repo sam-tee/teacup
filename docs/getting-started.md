@@ -5,9 +5,12 @@ This guide takes you from nothing to a running teacup: what you need, how to ins
 ## Requirements
 
 - **A Mac with Apple silicon,** running macOS 15 (Sequoia) or later. teacup is developed on macOS 27.
+- **No other window manager running** (AeroSpace, yabai, Amethyst or Paneru), if you want teacup's. teacup's window manager waits until it has quit; the utilities run regardless.
+
+To [install a release](#install-a-release), that's all. To build teacup yourself, with nix-darwin or `nix run`, you also need:
+
 - **[Nix](https://nixos.org/download)** with flakes enabled. teacup is built and installed with nix.
 - **A code-signing identity.** macOS only keeps an app's permissions across updates if it's signed by the same identity each time, so the installer signs teacup with your *Apple Development* certificate. A free Apple account is enough: in Xcode, open Settings › Accounts, add your Apple ID, and choose *Manage Certificates… › + › Apple Development*. To use another identity, set `TEACUP_SIGN_IDENTITY` to its name.
-- **No other window manager running** (AeroSpace, yabai, Amethyst or Paneru), if you want teacup's. teacup's window manager waits until it has quit; the utilities run regardless.
 
 ### macOS settings
 
@@ -58,6 +61,46 @@ From a checkout, `nix run .#install` does the same. The installer:
 5. starts the app.
 
 Run it again to update. Installed this way, teacup doesn't start at login: add it in System Settings › General › Login Items if you'd like it to.
+
+### Install a release
+
+Ready-built apps, with no nix and no certificate needed, are on the releases page:
+
+**<https://github.com/sam-tee/teacup/releases>**
+
+1. Download the zip for the app you want (`Teacup-<version>.zip`, `TeaWM-<version>.zip` or `TeaUtils-<version>.zip`). `SHA256SUMS` has their checksums: `shasum -a 256 -c SHA256SUMS --ignore-missing` checks the ones you downloaded.
+2. Open the zip, which unpacks the app.
+3. Move the app to `~/Applications` (create the folder if it isn't there).
+4. Open it. See [First launch of a release](#first-launch-of-a-release) if macOS stops you.
+5. Grant Accessibility, as in [Permissions](#permissions).
+6. Optionally, put the CLI on your `PATH`. The app's own executable is the CLI:
+
+   ```sh
+   mkdir -p ~/.local/bin
+   ln -s ~/Applications/Teacup.app/Contents/MacOS/Teacup ~/.local/bin/teacup
+   ```
+
+   For TeaWM.app or TeaUtils.app, link `TeaWM.app/Contents/MacOS/TeaWM` as `tea-wm`, or `TeaUtils.app/Contents/MacOS/TeaUtils` as `tea-utils`.
+
+To start it at login, add it in System Settings › General › Login Items.
+
+#### First launch of a release
+
+How each release is signed is stated at the top of its release notes, and decides what macOS does when you first open it:
+
+| Release notes say | First launch | After an update |
+| --- | --- | --- |
+| **Signed with a Developer ID certificate and notarised** | Opens straight away (macOS may ask you to confirm you want to open an app from the internet). | Accessibility carries over. |
+| **Signed, but not notarised** | macOS blocks it ("Apple could not verify…"). Choose *Done*, then in System Settings › Privacy & Security, scroll down and choose *Open Anyway*. | Accessibility carries over, as releases are signed with the same certificate. |
+| **Not signed with a certificate (ad-hoc signature)** | Blocked, as above: approve it with *Open Anyway*. | Approve it again, and **re-grant Accessibility**: each release has a new signature, which macOS treats as a different app. In Privacy & Security › Accessibility, remove the old entry with **−** and switch the new one on. |
+
+#### Updating a release
+
+1. Quit the running app: `teacup quit`, or *Quit* in its menu.
+2. Download the new zip and replace the app in `~/Applications` with the new one, at the same path.
+3. Open it.
+
+Keeping the same path matters: macOS ties the Accessibility grant to the app's signature and location, so with a stable signature (the first two rows above) the grant survives the update. The CLI link points into the app, so it keeps working.
 
 ## First launch
 

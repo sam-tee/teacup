@@ -1,0 +1,169 @@
+# Publishes a GitHub release for a version tag: builds the apps (tests included), signs them as
+# well as the repository's secrets allow, and uploads the zips and SHA256SUMS. See "Releasing"
+# in docs/development.md for the secrets and the signing levels they give.
+#
+# Tags arrive from the forgejo push mirror. Running it again for the same tag rebuilds and
+# replaces the assets and notes of the existing release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release, e.g. v0.2.0 (it must already exist)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, sign and publish
+    runs-on: macos-15
+    # Notarisation usually takes minutes, but Apple's queue is sometimes slow.
+    timeout-minutes: 120
+    env:
+      # Through env, never interpolated into a script.
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check the tag
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error title=Bad tag::'$TAG' is not a version tag like v1.2.3"
+            exit 1
+          fi
+          echo "VERSION=${TAG#v}" >>"$GITHUB_ENV"
+
+      # Action versions are pinned; bump them from time to time (and check their changelogs).
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          # The whole history and the tags, for the list of changes since the last release.
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@v32.1.1
+        with:
+          github_access_token: ${{ github.token }}
+
+      - name: Check the tag matches the package version
+        run: |
+          pkg="$(nix eval --raw .#all.version)"
+          if [ "$pkg" != "$VERSION" ]; then
+            echo "::error title=Version mismatch::Tag $TAG is version $VERSION, but nix/package.nix says $pkg. Set version = \"$VERSION\" there, commit, and tag that commit."
+            exit 1
+          fi
+          echo "tag $TAG matches package version $pkg"
+
+      - name: Build the apps and run the tests
+        run: nix build .#all --print-build-logs
+
+      # Only when MACOS_CERTIFICATE_P12 is set. The keychain lives in the runner's temp
+      # directory and is deleted at the end, whatever happens.
+      - name: Import the signing certificate
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_CERTIFICATE_P12" ]; then
+            echo "No MACOS_CERTIFICATE_P12 secret: the apps will be ad-hoc signed."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/teacup-signing.keychain-db"
+          kc_password="$(openssl rand -hex 32)"
+          echo "::add-mask::$kc_password"
+          echo "TEACUP_KEYCHAIN=$keychain" >>"$GITHUB_ENV"
+
+          security create-keychain -p "$kc_password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$kc_password" "$keychain"
+
+          p12="$RUNNER_TEMP/teacup-signing.p12"
+          (umask 077 && printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode >"$p12")
+          security import "$p12" -k "$keychain" -f pkcs12 -P "$MACOS_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign >/dev/null
+          rm -f "$p12"
+          # Lets codesign use the key without a dialog, which would hang the job.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
+            -k "$kc_password" "$keychain" >/dev/null
+          # Put it first in the search list, keeping the rest.
+          old="$(security list-keychains -d user | sed -e 's/^ *"//' -e 's/"$//')"
+          # shellcheck disable=SC2086 # one keychain per line, without spaces in the paths
+          security list-keychains -d user -s "$keychain" $old
+
+          # A Developer ID Application identity if there is one, else the first valid one.
+          identities="$(security find-identity -v -p codesigning "$keychain")"
+          line="$(grep -F '"Developer ID Application:' <<<"$identities" | head -n 1 || true)"
+          [ -n "$line" ] || line="$(grep -E '^ *[0-9]+\) [0-9A-F]{40} ' <<<"$identities" | head -n 1 || true)"
+          if [ -z "$line" ]; then
+            echo "::error title=Signing::MACOS_CERTIFICATE_P12 holds no valid code-signing identity (is the certificate's private key in the .p12, and is it unexpired?)"
+            exit 1
+          fi
+          hash="$(awk '{ print $2 }' <<<"$line")"
+          name="$(awk -F'"' '{ print $2 }' <<<"$line")"
+          echo "::add-mask::$hash"
+          echo "::add-mask::$name"
+          echo "TEACUP_SIGN_IDENTITY=$hash" >>"$GITHUB_ENV"
+          echo "Imported a signing identity into a temporary keychain."
+
+      - name: Sign, notarise and package
+        env:
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          # Without a certificate, notary credentials alone change nothing; release.sh says so.
+          bash scripts/release.sh -o dist -n "$RUNNER_TEMP/notes.md" "$VERSION" result
+
+      - name: Add the changes since the last release to the notes
+        run: |
+          notes="$RUNNER_TEMP/notes.md"
+          prev="$(git describe --tags --abbrev=0 --match 'v*' "$TAG^" 2>/dev/null || true)"
+          {
+            echo
+            echo "## Changes"
+            echo
+            if [ -n "$prev" ]; then
+              git log --no-merges --format='- %s' "$prev..$TAG"
+            else
+              git log --no-merges --format='- %s' "$TAG"
+            fi
+          } >>"$notes"
+          cat "$notes" >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Publish the release
+        run: |
+          level="$(cat dist/signing-level)"
+          assets=(dist/*.zip dist/SHA256SUMS)
+          flags=()
+          [[ "$VERSION" != *-* ]] || flags+=(--prerelease)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists: replacing its assets and notes."
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$TAG" "${assets[@]}" --verify-tag \
+              --title "teacup $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
+          fi
+          echo "Published $TAG (signing level: $level)."
+
+      - name: Delete the temporary keychain
+        if: always()
+        run: |
+          if [ -n "${TEACUP_KEYCHAIN:-}" ] && [ -e "$TEACUP_KEYCHAIN" ]; then
+            security delete-keychain "$TEACUP_KEYCHAIN"
+            echo "Deleted the temporary keychain."
+          fi
+          rm -f "$RUNNER_TEMP/teacup-signing.p12"
