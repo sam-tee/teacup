@@ -109,10 +109,10 @@ public struct RunningTeaApp: Equatable, Sendable, CustomStringConvertible {
 /// Which app runs `[keybinds]` when the split pair shares a config (design 2.4): the running
 /// app that runs them instead of `app`, or nil if `app` runs them itself.
 ///
-/// An app with the utilities always runs them: they were mac-utils', and `TeaUtils.app` is
-/// also used on its own next to another window manager. `TeaWM.app` runs them only while no
-/// app with the utilities runs next to it, so a lone `TeaWM.app` still has them, and the pair
-/// never registers them twice. Only apps of the same kind count, installed or dev: a dev app
+/// An app with the utilities always runs them: launchers are everyday tools, not window
+/// management, and `TeaUtils.app` is also used on its own next to another window manager.
+/// `TeaWM.app` runs them only while no app with the utilities runs next to it, so a lone
+/// `TeaWM.app` still has them, and the pair never registers them twice. Only apps of the same kind count, installed or dev: a dev app
 /// reads `dev-config.toml` and an installed one `~/.config/teacup/config.toml`, so their
 /// keybinds differ.
 public func keybindsRunner(for app: AppSpec, ownBundleID: String, ownPID: Int32,

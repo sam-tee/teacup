@@ -3,8 +3,7 @@ import Foundation
 import TeaKit
 import TeaUtilsCore
 
-/// The clipboard history's database: mac-utils' schema and settings (WAL, `secure_delete`,
-/// owner-only files), at `$XDG_DATA_HOME/teacup/clipboard/history.sqlite`. Every change is
+/// The clipboard history's database (WAL, `secure_delete`, owner-only files), at `$XDG_DATA_HOME/teacup/clipboard/history.sqlite`. Every change is
 /// written straight through; nothing is rewritten wholesale. No pasteboard here, so the tests
 /// can use it.
 final class ClipStore {
@@ -12,8 +11,8 @@ final class ClipStore {
     let url: URL?
     private let db: SQLiteDB
 
-    /// mac-utils' schema, unchanged, so its rows map across one to one. `user_version` 1, as
-    /// in mac-utils.
+    /// Items and their contents, one row per representation. `user_version` 1; a change here
+    /// needs a migration, since existing histories must keep opening.
     static let schema = """
         CREATE TABLE IF NOT EXISTS items (
             id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -153,46 +152,11 @@ final class ClipStore {
         return data
     }
 
-    // MARK: Import
-
-    struct ImportReport: Equatable {
-        /// Items in the source, with or without contents.
-        var found = 0
-        var imported = 0
-        var pinned = 0
-        /// Already in the history (same contents), so left out.
-        var duplicates = 0
-        var withoutContents = 0
-        /// Imported items over `history_size` that were pruned straight away, the oldest first.
-        var pruned = 0
-    }
-
-    /// Adds items from elsewhere (mac-utils' history) whose contents aren't in `list` yet, all
-    /// in one transaction, each with a new id, keeping their dates, copies and pins. Then
-    /// prunes to `historySize` unpinned items, as after any new copy.
-    func importItems(_ source: [(item: ClipItem, contents: ClipContents)], withoutContents: Int,
-                     into list: inout ClipHistoryList, historySize: Int) throws -> ImportReport {
-        let plan = ClipImportPlan(sourceHashes: source.map(\.item.hash), existing: Set(list.items.map(\.hash)))
-        let batch = plan.toImport.map { source[$0] }
-        let ids = try db.transaction { try batch.map { try insertRows($0.item, contents: $0.contents) } }
-        for (entry, id) in zip(batch, ids) {
-            var item = entry.item
-            item.id = id
-            list.add(item)
-        }
-        let removed = list.prune(keeping: historySize)
-        try delete(removed)
-        let gone = Set(removed)
-        return ImportReport(found: source.count + withoutContents, imported: ids.count,
-                            pinned: batch.count { $0.item.pinned }, duplicates: plan.duplicates,
-                            withoutContents: withoutContents, pruned: ids.count { gone.contains($0) })
-    }
-
     // MARK: Hash
 
     /// SHA-256 over each item's representations (sorted by type, each as type, length and
-    /// bytes) with a 0xFF after each item. Byte for byte mac-utils' hash, so a copy that's
-    /// already in an imported history is a bump, not a second item.
+    /// bytes) with a 0xFF after each item. Stored in `items.hash`, so it must never change:
+    /// a copy that's already in the history is found by it and bumped, not added again.
     static func hash(_ contents: ClipContents) -> String {
         var h = SHA256()
         for reps in contents {

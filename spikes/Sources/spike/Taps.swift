@@ -1,6 +1,6 @@
 import AppKit
 
-// Test 1: does a session-level event tap see ⌃⌘+key while mac-utils' Caps Lock hold is
+// Test 1: does a session-level event tap see ⌃⌘+key while a Caps Lock hold remap is
 // adding ⌃⌘ at the HID level? And can it swallow the key, so no RegisterEventHotKey is needed?
 
 nonisolated(unsafe) private var swallow = false

@@ -5,7 +5,7 @@ import TeaUtilsCore
 
 /// Streams every display at native resolution in sRGB while the picker is open and
 /// hands out small pixel patches around the cursor. Our own windows (loupe, overlay)
-/// are excluded from capture, so the picker never samples itself. From mac-utils.
+/// are excluded from capture, so the picker never samples itself.
 final class ScreenSampler: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     /// Screen Recording is granted. Only ever asks `CGPreflightScreenCaptureAccess()`, which
     /// doesn't prompt; every ScreenCaptureKit call is behind it, since those can prompt.

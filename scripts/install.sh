@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Copy one built teacup app to ~/Applications, sign it with a stable identity, link its CLI
-# and (re)start it. Adapted from mac-utils' install.sh.
+# and (re)start it.
 #
 # A stable signing identity + fixed install path is what lets macOS keep the Accessibility
 # grant across rebuilds.

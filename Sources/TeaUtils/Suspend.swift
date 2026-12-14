@@ -1,8 +1,8 @@
 import Foundation
 import IOKit.pwr_mgt
 
-/// Keeps the Mac awake with an IOKit power assertion (like `caffeinate -d` or `-i`), from
-/// mac-utils. Released when switched off, when mac-utils starts, and on quit; macOS also
+/// Keeps the Mac awake with an IOKit power assertion (like `caffeinate -d` or `-i`).
+/// Released when switched off and on quit; macOS also
 /// drops it if the process dies. `pmset -g assertions` lists it under `assertionName`.
 @MainActor
 final class SuspendController {

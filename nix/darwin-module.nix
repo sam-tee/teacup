@@ -74,6 +74,11 @@
     };
   };
 
+  # A display in `[wm.pins]`: one of the aliases, or a display UUID.
+  displayType =
+    types.either (types.enum ["main" "built-in" "external"]) (types.strMatching
+      "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}");
+
   wmType = types.submodule {
     options = {
       enabled = mkOption {
@@ -167,6 +172,11 @@
           default = false;
           description = "`workspace-next` after 9 goes to 1, and back.";
         };
+        preview = mkOption {
+          type = types.bool;
+          default = true;
+          description = "While a swipe is under way, show where it will land in a small overlay on the focused display: the strip as a mini-map for sideways swipes, the workspaces for up and down. Drawn from the layout alone, so it needs no Screen Recording.";
+        };
       };
       bindings = mkOption {
         type = types.attrsOf types.str;
@@ -193,12 +203,33 @@
         '';
         description = "Window rules, applied in order when a window first appears.";
       };
+      # `[wm.pins]` (design 4.6): workspace number = display.
+      pins = mkOption {
+        type = types.submodule {
+          options = lib.genAttrs (map toString (lib.range 1 9)) (n:
+            mkOption {
+              type = types.nullOr displayType;
+              default = null;
+              description = "The display workspace ${n} always shows on.";
+            });
+        };
+        default = {};
+        example = {
+          "2" = "external";
+          "5" = "37D8832A-2D66-02CA-B9F7-8F30A301B230";
+        };
+        description = ''
+          Workspaces pinned to a display. A display is `"main"` (the one with the menu bar),
+          `"built-in"`, `"external"` (the first display that isn't built in) or a display UUID
+          as `tea-wm wm displays` prints it. A pinned workspace whose display isn't connected
+          waits on the main display until it is.
+        '';
+      };
     };
   };
 
-  # The utilities (roadmap step 6). Key names and defaults are mac-utils', except `hold`,
-  # which defaults to `super` (mac-utils' `ctrl-cmd-opt` is the built-in `super`), and the
-  # hotkeys: mac-utils' `hotkeys.<name>` is `<name>.hotkey` here, in each utility's section.
+  # The utilities (roadmap step 6). Each utility's hotkey is `<name>.hotkey`, in its own
+  # section; Caps Lock's `hold` defaults to `super` (built in as `ctrl-cmd-opt`).
   hotkeyOption = default: what:
     mkOption {
       type = types.str;
@@ -206,8 +237,7 @@
       example = "super-shift-k";
       description = ''
         ${what} A TeaKit key binding, so it can't share keys with `keybinds`, another hotkey
-        or the window manager's bindings (the build-time check says so). `""` for none. Bound
-        only while mac-utils isn't running.
+        or the window manager's bindings (the build-time check says so). `""` for none.
       '';
     };
 
@@ -219,7 +249,7 @@
         description = ''
           Clipboard history: record copies in `$XDG_DATA_HOME/teacup/clipboard/history.sqlite`
           (by default under `~/.local/share`; owner-only) and take the hotkey. Off, nothing is
-          recorded. Stays off while mac-utils runs.
+          recorded.
         '';
       };
       hotkey = mkOption {
@@ -302,7 +332,7 @@
         description = ''
           Tap-hold Caps Lock: maps Caps Lock to F18 on every keyboard while the app runs and
           turns it into `tap` or `hold`. Needs Accessibility. Caps Lock itself stops toggling.
-          Stays off while mac-utils runs.
+          Don't let another tool manage the same mapping.
         '';
       };
       tap = mkOption {
@@ -351,7 +381,7 @@
         default = 2;
         description = "Seconds to hold both ⌘ keys to unlock the keyboard cleaner.";
       };
-      hotkey = hotkeyOption "" "Starts the keyboard cleaner (mac-utils' `hotkeys.cleaner`).";
+      hotkey = hotkeyOption "" "Starts the keyboard cleaner.";
     };
   };
 
@@ -360,12 +390,11 @@
       format = mkOption {
         type = types.enum ["hex" "rgb" "hsl" "json"];
         default = "hex";
-        description = "What `colour` prints and copies without `--format`. The menu and the hotkey always copy hex, as in mac-utils.";
+        description = "What `colour` prints and copies without `--format`. The menu and the hotkey always copy hex.";
       };
       hotkey =
         hotkeyOption "ctrl-cmd-p" ''
-          Opens (or closes) the colour picker (mac-utils' `hotkeys.colour`, with its default;
-          `super-p` when `keys.super` is `ctrl-cmd`). Needs Screen Recording, which is never
+          Opens (or closes) the colour picker (`super-p` when `keys.super` is `ctrl-cmd`). Needs Screen Recording, which is never
           asked for: add the app in System Settings › Privacy & Security › Screen & System
           Audio Recording.
         ''
@@ -380,14 +409,14 @@
         default = true;
         description = "While sleep suspend is on, keep the display awake too, not only the Mac.";
       };
-      hotkey = hotkeyOption "" "Switches sleep suspend on or off (mac-utils' `hotkeys.suspend`). It's off at every start.";
+      hotkey = hotkeyOption "" "Switches sleep suspend on or off. It's off at every start.";
     };
   };
 
   # Fails the rebuild on anything the app would report as a problem (a bad combo, an unknown
-  # key, two bindings on the same keys), as mac-utils' module does. Each chosen app checks
-  # it, since each reads the sections of the modules it contains. The CLI needs no running
-  # app for this.
+  # key, two bindings on the same keys), so a broken config never reaches the app. Each
+  # chosen app checks it, since each reads the sections of the modules it contains. The CLI
+  # needs no running app for this.
   # Optional settings default to null, meaning "leave it out and use the app's default";
   # TOML has no null, so they go before the file is written. lib.filterAttrsRecursive doesn't
   # look inside lists, and [[wm.rules]] is a list.

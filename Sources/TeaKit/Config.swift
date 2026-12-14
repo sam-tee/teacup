@@ -207,8 +207,7 @@ public struct ConfigSchema: Sendable {
 }
 
 /// Reads one section (or subtable), remembering which keys were looked at so the rest can be
-/// reported as unknown. Adapted from mac-utils' Reader: a wrong type or value is a problem
-/// and the default is kept.
+/// reported as unknown. A wrong type or value is a problem, and the default is kept.
 public struct SectionReader: Sendable {
     /// Dotted path, e.g. `wm.swipe`.
     public let path: String

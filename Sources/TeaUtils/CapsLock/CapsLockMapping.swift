@@ -3,7 +3,7 @@ import IOKit
 import IOKit.hidsystem
 import TeaUtilsCore
 
-/// Caps Lock → F18 in each keyboard's HID `UserKeyMapping`, the same entry mac-utils makes.
+/// Caps Lock → F18 in each keyboard's HID `UserKeyMapping`.
 /// Other mappings on the keyboard are kept, and a mapping of Caps Lock that ours replaces
 /// (nix-darwin's `remapCapsLockToEscape`) is put back when ours comes off (`KeyMappingPlan`).
 ///
@@ -14,9 +14,8 @@ import TeaUtilsCore
 /// (`HIDUtil.Match`). A write is never taken on trust: the lists are read again after it, and
 /// only the keyboards that carry the entry then count.
 ///
-/// Every write goes through here, and only `CapsLockController` calls it, only while the
-/// utilities may run (never while mac-utils does: its entry is identical, so the property
-/// can't say whose it is).
+/// Every write goes through here, and only `CapsLockController` calls it. The property doesn't
+/// say who made an entry, so only one tool should manage this key.
 enum CapsLockMapping {
     static let entry = UserKeyMapping.capsLockToF18
     private static let key = "UserKeyMapping" as CFString

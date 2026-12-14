@@ -1,6 +1,6 @@
 import Foundation
 
-// Pure: Foundation only. The keyboard cleaner's way out, as mac-utils has it: hold both ⌘ keys
+// Pure: Foundation only. The keyboard cleaner's ways out: hold both ⌘ keys
 // for `exitHold` seconds, wait for the timeout, or click Unlock.
 
 /// Tracks the both-⌘ hold that unlocks the keyboard cleaner.
@@ -14,7 +14,7 @@ public struct CleanerUnlock: Equatable, Sendable {
         self.exitHold = exitHold
     }
 
-    /// The timeouts mac-utils allows: the keyboard always comes back within ten minutes.
+    /// The timeouts allowed: the keyboard always comes back within ten minutes.
     public static let timeoutRange: ClosedRange<Double> = 5 ... 600
 
     /// Both ⌘ keys down, from a flagsChanged event's raw CGEventFlags: the device-dependent

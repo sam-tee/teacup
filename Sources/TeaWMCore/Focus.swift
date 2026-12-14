@@ -82,7 +82,8 @@ extension WMCore {
         hover = nil
         // The layout may have moved under a still pointer since: check again.
         guard let hit = hitTest(h.point), hit.window == h.window, !hit.isSliver else { return }
-        setFocus(h.window, reason: .hover)
+        // On another display, focus moves to that display's workspace.
+        focusAnywhere(h.window, reason: .hover)
         // Partly visible columns too, without scrolling: that waits for a click (3.3).
         step.noScroll = true
         if !hit.isFullyVisible { hoverHeld = h.window }
@@ -94,44 +95,36 @@ extension WMCore {
         hover = nil
         warpPoint = nil
         guard let hit = hitTest(p) else { return }
-        setFocus(hit.window, reason: .click)
+        focusAnywhere(hit.window, reason: .click)
     }
 
     // MARK: - Screens
 
+    /// Displays came, went or changed (design 4.5, 4.6). Workspaces on a display that went
+    /// move to the main display (or their pinned one), remembering it; plugged back in, it
+    /// takes them back. The current workspace stays in front wherever it ends up. Every
+    /// workspace whose display changed is re-fitted as on one monitor, and every frame is sent
+    /// again.
     mutating func screensChanged(_ new: [Screen]) {
         guard !new.isEmpty else { return }
-        let before = workspaces.map { screen(for: $0.number) }
-        screens = new
-        let ids = Set(new.map(\.id))
-        for i in workspaces.indices where !ids.contains(workspaces[i].screen) {
-            workspaces[i].screen = new[0].id
+        let before = workspaceScreens()
+        let oldScreens = screens
+        // Sticky windows are wherever they are, on whichever display: they move with it.
+        let stickyHomes = sticky.map { id in
+            (id, windows[id]?.floatFrame.flatMap { Displays.holder(of: $0, in: oldScreens) } ?? before[currentWorkspace - 1])
         }
+        screens = new
+        placeWorkspaces()
+        repairShown()
         // Only where the display really changed: a wake with the same display leaves a
         // centred strip or a window hanging off the edge alone.
-        for n in 1 ... Self.workspaceCount {
-            guard let s = screen(for: n), let old = before[n - 1], old != s else { continue }
-            // Columns are fractions of the area (plus their share of the gaps), so scaling the
-            // view by the same factor keeps the same columns in view. Then don't leave empty
-            // space on the right, as after a close.
-            let was = area(old).width + config.gaps
-            if was > 0 {
-                let factor = (area(s).width + config.gaps) / was
-                withWorkspace(n) { $0.viewOffset = ($0.viewOffset * factor).rounded() }
-            }
-            pullBack(workspace: n)
-            // Floating windows that would now be off the visible frame come back inside it.
-            for id in ws(n).floating { clampFloatFrame(id, into: s) }
-            if n == currentWorkspace {
-                for id in sticky { clampFloatFrame(id, into: s) }
-            }
+        relocateMoved(before, oldScreens: oldScreens)
+        for (id, old) in stickyHomes {
+            guard let old else { continue }
+            let s = screen(key: old.key) ?? new[0]
+            if !old.hasSameGeometry(as: s) { carryFloat(id, from: old, to: s, oldScreens: oldScreens) }
         }
         // macOS moves windows around on display changes: send everything again.
         sent = [:]
-    }
-
-    private mutating func clampFloatFrame(_ id: WindowID, into s: Screen) {
-        guard let f = windows[id]?.floatFrame, !s.visibleFrame.contains(f) else { return }
-        windows[id]?.floatFrame = f.clamped(into: s.visibleFrame).rounded()
     }
 }

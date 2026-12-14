@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Enforce the module boundaries in docs/design.md 2.1 that SwiftPM can't.
+# Enforce the module boundaries (design 2.1) that SwiftPM can't.
 #
 # `--explicit-target-dependency-import-check error` already rejects an import of a package
 # target that isn't a declared dependency, but system frameworks are always importable, and

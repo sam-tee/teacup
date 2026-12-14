@@ -26,7 +26,7 @@ import Testing
     }
 
     @Test func ignoresItselfAndUnknownApps() {
-        let running = [(bundleID: "party.samtee.TeaWM", pid: Int32(42)), (bundleID: "party.samtee.MacUtils", pid: 43)]
+        let running = [(bundleID: "party.samtee.TeaWM", pid: Int32(42)), (bundleID: "com.example.Other", pid: 43)]
         #expect(findConflicts(for: .teaWM, ownPID: 42, running: running).isEmpty)
     }
 
@@ -56,7 +56,7 @@ import Testing
     }
 
     @Test func teaWMDefersToTeaUtils() {
-        let r = runner(.teaWM, own: "party.samtee.TeaWM", ["party.samtee.MacUtils", "party.samtee.TeaUtils"])
+        let r = runner(.teaWM, own: "party.samtee.TeaWM", ["com.example.Other", "party.samtee.TeaUtils"])
         #expect(r?.app == .teaUtils)
         #expect(r?.description == "TeaUtils (pid 101)")
         #expect(runner(.teaWM, own: "party.samtee.TeaWM.dev", ["party.samtee.TeaUtils.dev"])?.description == "TeaUtils Dev (pid 100)")
@@ -64,7 +64,7 @@ import Testing
 
     @Test func aLoneTeaWMRunsThem() {
         #expect(runner(.teaWM, own: "party.samtee.TeaWM", []) == nil)
-        #expect(runner(.teaWM, own: "party.samtee.TeaWM", ["party.samtee.MacUtils"]) == nil)
+        #expect(runner(.teaWM, own: "party.samtee.TeaWM", ["com.example.Other"]) == nil)
     }
 
     /// A dev app reads dev-config.toml, an installed one ~/.config/teacup/config.toml.
@@ -105,7 +105,7 @@ import Testing
     }
 }
 
-/// Ported from mac-utils' ArgsTests: the scanner module commands (`clip`) use.
+/// The scanner module commands (`clip`, `colour`) use.
 @Suite struct ArgsScannerTests {
     @Test func scans() throws {
         var a = try Args(["--format", "rgb", "-n", "5", "--no-copy", "x", "--at=1,2"],

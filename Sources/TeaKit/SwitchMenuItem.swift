@@ -1,7 +1,7 @@
 import AppKit
 
-/// A menu row with a title on the left and an on/off switch on the right, from mac-utils.
-/// Modules use it for their switches (the utilities' Caps Lock and reverse scroll).
+/// A menu row with a title on the left and an on/off switch on the right. Modules use it for
+/// their switches (the utilities' Caps Lock and reverse scroll, the clipboard's recording).
 /// Clicking anywhere on the row flips it; the menu stays open so you see the new state.
 @MainActor
 public final class SwitchMenuItemView: NSView {

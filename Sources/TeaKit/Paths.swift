@@ -1,6 +1,7 @@
 import Foundation
 
-/// XDG base directories (with the spec's defaults) rather than ~/Library, as in mac-utils.
+/// XDG base directories (with the spec's defaults) rather than ~/Library, so it's all
+/// where a dotfiles setup expects it.
 /// The config file is shared by all three apps (design 2.4); state is per app.
 public enum Paths {
     public static let xdgVariables = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]

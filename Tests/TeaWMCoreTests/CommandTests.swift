@@ -17,7 +17,9 @@ import Testing
             ("workspace 3", .workspace(3)), ("move-to-workspace 4", .moveToWorkspace(4)),
             ("workspace-previous", .workspacePrevious), ("workspace-next", .workspaceNext),
             ("workspace-prev", .workspacePrev), ("focus-window 11487", .focusWindow(11487)),
-            ("toggle-sticky", .toggleSticky),
+            ("toggle-sticky", .toggleSticky), ("focus-display next", .focusDisplay(.next)),
+            ("move-to-display prev", .moveToDisplay(.prev)),
+            ("move-workspace-to-display next", .moveWorkspaceToDisplay(.next)),
         ]
         for (text, command) in cases {
             #expect(try Command.parse(text).get() == command, "\(text)")
@@ -51,6 +53,8 @@ import Testing
         #expect(error("centre now") == "centre: takes no arguments, found \"now\"")
         #expect(error("focus-window abc") == "focus-window: expected a window ID (a whole number), found \"abc\"")
         #expect(error("")?.hasPrefix("empty command") == true)
+        #expect(error("focus-display left") == "focus-display: expected next or prev, found \"left\"")
+        #expect(error("move-to-display") == "move-to-display: missing argument; usage: move-to-display next|prev")
         #expect(error("Focus left") != nil) // case-sensitive, like config keys
     }
 
@@ -79,9 +83,10 @@ import Testing
         #expect(table["super-1"] == "workspace 1")
         #expect(table["super-9"] == "workspace 9")
         #expect(table["super-shift-4"] == "move-to-workspace 4")
-        // Next display arrives with multiple monitors (roadmap step 5).
-        #expect(table["super-tab"] == nil)
-        #expect(table.count == 8 + 8 + 18)
+        // Multiple monitors (roadmap step 5).
+        #expect(table["super-tab"] == "focus-display next")
+        #expect(table["super-shift-tab"] == "move-to-display next")
+        #expect(table.count == 8 + 8 + 2 + 18)
     }
 }
 

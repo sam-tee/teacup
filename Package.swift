@@ -1,7 +1,7 @@
 // swift-tools-version:6.0
 import PackageDescription
 
-// Module boundaries (docs/design.md 2.1). The compiler enforces them: build with
+// Module boundaries (design 2.1). The compiler enforces them: build with
 // `--explicit-target-dependency-import-check error` (nix/package.nix does) and an import of a
 // target that isn't listed below fails. scripts/check-imports.sh covers what SwiftPM can't
 // see, such as TeaWMCore importing AppKit.
@@ -24,7 +24,7 @@ let package = Package(
         // cleaner's unlock, the clipboard history's search and rules. Foundation only, so it is
         // tested without permissions.
         .target(name: "TeaUtilsCore", swiftSettings: [.swiftLanguageMode(.v6)]),
-        // The utilities from mac-utils. Must never depend on TeaWM.
+        // The utilities. Must never depend on TeaWM.
         .target(name: "TeaUtils", dependencies: ["TeaKit", "TeaUtilsCore"]),
 
         // Three thin executables, one per app (design 2.4). Each only lists its modules.
@@ -43,7 +43,7 @@ let package = Package(
         // The config as Teacup.app reads it, both modules at once: clashes between their keys.
         .testTarget(name: "TeacupTests", dependencies: ["TeaKit", "TeaWM", "TeaUtils"]),
     ],
-    // Swift 5 mode outside the pure core: event tap and AX callbacks don't fit strict
-    // concurrency checking well, as mac-utils found.
+    // Swift 5 mode outside the pure core: event tap and AX callbacks run on their own threads
+    // and C callbacks, which strict concurrency checking can't follow.
     swiftLanguageModes: [.v5]
 )

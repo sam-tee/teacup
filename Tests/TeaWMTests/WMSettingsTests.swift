@@ -25,6 +25,7 @@ private func binding(_ s: WMSettings, _ combo: String, superModifiers: KeyCombo.
         #expect(settings.enabled)
         #expect(settings.swipeFingers == 3)
         #expect(settings.swipeDirection == .natural)
+        #expect(settings.swipePreview)
         #expect(settings.bindings.count == Command.defaultBindings.count)
     }
 
@@ -79,6 +80,7 @@ private func binding(_ s: WMSettings, _ combo: String, superModifiers: KeyCombo.
         direction = "reversed"
         skip_empty = false
         wrap = true
+        preview = false
 
         [[wm.rules]]
         bundle = "com.apple.finder"
@@ -99,7 +101,7 @@ private func binding(_ s: WMSettings, _ combo: String, superModifiers: KeyCombo.
         #expect(c.mouseFollowsFocus == .always && !c.followMovedWindow)
         #expect(c.parkingSliver == 2 && c.closeActivationWindow == 0.5 && !c.pictureInPictureRule)
         #expect(c.quitActivationWindow == 2)
-        #expect(st.swipeFingers == 4 && st.swipeDirection == .reversed)
+        #expect(st.swipeFingers == 4 && st.swipeDirection == .reversed && !st.swipePreview)
         #expect(!c.skipEmpty && c.wrap)
         #expect(c.rules == [WMRule(bundleID: "com.apple.finder", titlePattern: "Info$", subrole: "AXDialog",
                                    layout: .float, sticky: true, nativeFullscreen: .ignore)])
@@ -182,6 +184,44 @@ private func binding(_ s: WMSettings, _ combo: String, superModifiers: KeyCombo.
         #expect(parse(clash + "\n[wm.bindings]\nsuper-h = \"none\"\n").1 == [])
     }
 
+    /// Multiple monitors (design 4.6): workspace = display.
+    @Test func pins() throws {
+        let (s, problems) = parse("""
+        [wm.pins]
+        2 = "external"
+        3 = "Built-in"
+        5 = "37d8832a-2d66-02ca-b9f7-8f30a301b230"
+        9 = "main"
+        """)
+        #expect(problems == [])
+        let pins = try #require(s).core.pins
+        #expect(pins == [2: .external, 3: .builtIn, 5: .uuid("37D8832A-2D66-02CA-B9F7-8F30A301B230"), 9: .main])
+    }
+
+    @Test func badPins() {
+        let (s, problems) = parse("""
+        [wm.pins]
+        0 = "main"
+        two = "main"
+        3 = "left"
+        4 = 2
+        5 = "external"
+        """)
+        #expect(problems.contains("wm.pins.0: expected a workspace number from 1 to 9"))
+        #expect(problems.contains("wm.pins.two: expected a workspace number from 1 to 9"))
+        #expect(problems.contains { $0.hasPrefix("wm.pins.3: expected \"main\", \"built-in\", \"external\" or a display UUID") })
+        #expect(problems.contains { $0.hasPrefix("wm.pins.4: expected a display") })
+        #expect(problems.count == 4)
+        #expect(s?.core.pins == nil || s?.core.pins == [5: .external])
+    }
+
+    @Test func nextDisplayKeysAreBoundByDefault() throws {
+        let st = try #require(parse("").0)
+        #expect(binding(st, "super-tab")?.command == .focusDisplay(.next))
+        #expect(binding(st, "super-shift-tab")?.command == .moveToDisplay(.next))
+        #expect(binding(st, "super-tab")?.repeats == false)
+    }
+
     @Test func onlyFocusAndSwapRepeat() throws {
         let st = try #require(parse("").0)
         #expect(binding(st, "super-h")?.repeats == true)
@@ -189,6 +229,11 @@ private func binding(_ s: WMSettings, _ combo: String, superModifiers: KeyCombo.
         #expect(binding(st, "super-f")?.repeats == false)
         #expect(binding(st, "super-1")?.repeats == false)
     }
+}
+
+/// `#expect` can't take a mutating call.
+private func feed(_ m: inout GestureMapper, _ samples: [GestureSample]) -> [Command] {
+    samples.compactMap { m.gesture($0) }
 }
 
 @Suite struct GestureMapperTests {
@@ -206,6 +251,20 @@ private func binding(_ s: WMSettings, _ combo: String, superModifiers: KeyCombo.
         #expect(m.command(for: .right) == .focus(.right))
         #expect(m.command(for: .up) == .workspaceNext)
         #expect(m.command(for: .down) == .workspacePrev)
+    }
+
+    /// The preview reads the mapper's progress; feeding stays the only thing that steps.
+    @Test func progressIsTheSwipes() {
+        var m = GestureMapper()
+        let at = { (t: Double, x: Double) in
+            GestureSample(time: t, touches: (0 ..< 3).map { Touch(id: $0, x: x + 0.1 * Double($0), y: 0.5) })
+        }
+        #expect(feed(&m, [at(1, 0.4), at(1.01, 0.37)]) == [])
+        #expect(m.swipeProgress(at: 1.01)?.direction == .left)
+        #expect(m.swipeProgress(at: 1.01)?.steps == 0)
+        #expect(feed(&m, [at(1.02, 0.25)]) == [.focus(.right)])
+        #expect(m.swipeProgress(at: 1.02) == SwipeProgress(direction: .left, fraction: 1, steps: 1))
+        #expect(m.swipeProgress(at: 1.2) == nil)
     }
 
     private let sup: KeyCombo.Modifiers = [.control, .command]

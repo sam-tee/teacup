@@ -2,9 +2,8 @@ import Foundation
 import TeaUtilsCore
 import Testing
 
-// Search is ported from mac-utils' CoreTests as it was; the rest covers what teacup took out
-// of mac-utils' ClipboardHistory into the core: the ignore rules, describing an item, the
-// history's order, de-duplication and pruning, the import plan and `clip list`'s output.
+// The clipboard history's pure parts: search, the ignore rules, describing an item, the
+// history's order, de-duplication and pruning, and `clip list`'s output.
 
 @Suite struct SearchTests {
     func ranked(_ query: String, _ mode: SearchMode, _ items: [String]) -> [String] {
@@ -108,7 +107,7 @@ private func types(_ reps: [ClipRep]) -> [String] { reps.map(\.type) }
     @Test func blankTextOnItsOwnIsSkipped() {
         let f = ClipFilter()
         #expect(f.skip(contents: [[rep(ClipType.string, " \n\t")]], text: " \n\t") == .blank)
-        // Blank text next to something else (say, rich text) is kept, as in mac-utils.
+        // Blank text next to something else (say, rich text) is kept: the rich text is the copy.
         #expect(f.skip(contents: [[rep(ClipType.string, " "), rep(ClipType.rtf, "{}")]], text: " ") == nil)
     }
 
@@ -240,25 +239,20 @@ private func noImage(_: Data) -> (width: Int, height: Int)? { nil }
         #expect(ClipItem.describe([[rep(ClipType.png, bytes: 4)]], text: nil, imageSize: noImage) == (.other, ClipType.png))
     }
 
+    @Test func shortTitleCutsWithAnEllipsis() {
+        #expect(item(1, "short").shortTitle(10) == "short")
+        #expect(item(1, "exactly 10").shortTitle(10) == "exactly 10")
+        #expect(item(1, "a title that runs on").shortTitle(10) == "a title t…")
+        // No space left before the ellipsis.
+        #expect(item(1, "a long title").shortTitle(8) == "a long…")
+    }
+
     @Test func capturedTruncatesTheSearchText() {
         let text = String(repeating: "a", count: ClipItem.textSearchLimit + 10)
         let i = ClipItem.captured([[rep(ClipType.string, text)]], text: text, hash: "h", at: t0,
                                   app: "com.example", appName: "Example", imageSize: noImage)
         #expect(i.text?.count == ClipItem.textSearchLimit)
         #expect(i.copies == 1 && !i.pinned && i.firstCopied == t0 && i.lastCopied == t0 && i.app == "com.example")
-    }
-}
-
-@Suite struct ClipImportPlanTests {
-    @Test func skipsWhatIsHereAndRepeats() {
-        let plan = ClipImportPlan(sourceHashes: ["a", "b", "c", "b", "d"], existing: ["c"])
-        #expect(plan.toImport == [0, 1, 4])
-        #expect(plan.duplicates == 2)
-    }
-
-    @Test func emptyHistoryTakesEverything() {
-        #expect(ClipImportPlan(sourceHashes: ["a", "b"], existing: []) == ClipImportPlan(sourceHashes: ["a", "b"], existing: []))
-        #expect(ClipImportPlan(sourceHashes: ["a", "b"], existing: []).toImport == [0, 1])
     }
 }
 

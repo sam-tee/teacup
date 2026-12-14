@@ -2,8 +2,8 @@ import Foundation
 import TeaUtilsCore
 import Testing
 
-// Ported from mac-utils' CoreTests (TapHold, Scroll, key mapping), plus the parts teacup adds:
-// putting back a replaced mapping, the per-keyboard plan, the cleaner's unlock.
+// The utilities' pure core: tap-hold, scroll, the key mapping (and putting back what it
+// replaced, per keyboard), hidutil's arguments and the cleaner's unlock.
 
 @Suite struct TapHoldTests {
     @Test func quickReleaseIsTap() {
@@ -70,7 +70,7 @@ import Testing
     /// nix-darwin's `remapCapsLockToEscape`.
     let capsToEscape = E(src: 0x7_0000_0039, dst: 0x7_0000_0029)
 
-    @Test func theEntryIsMacUtils() {
+    @Test func theEntryIsCapsLockToF18() {
         // hidutil prints these in decimal: Src 30064771129, Dst 30064771181.
         #expect(caps.src == 30_064_771_129)
         #expect(caps.dst == 30_064_771_181)
@@ -149,7 +149,8 @@ import Testing
     }
 
     @Test func aFailedWriteKeepsWhatAnEarlierMappingReplaced() {
-        // `relinquish` kept this for mac-utils' entry; a later failed add mustn't lose it.
+        // A crash's record whose entry has since gone (another tool rewrote the property) still
+        // knows what to put back; a later failed add mustn't lose it.
         let before = KeyMappingRecord(mapped: false, replaced: ["1": capsToEscape.dst])
         #expect(addThenConfirm([1: [caps]], before: before, carrying: []) == before)
         // A crash's leftover needs no write and counts as mapped.

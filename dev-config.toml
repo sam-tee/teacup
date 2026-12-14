@@ -8,11 +8,9 @@
 super = "ctrl-cmd"         # as the real config sets it (design 2.2)
 
 [keybinds]
-# Safe, observable test keys. Nothing mac-utils binds (ctrl-shift-v, ctrl-cmd-p,
-# ctrl-cmd-enter/e/b/t/z), so TeaWM Dev can run next to it. The utilities' hotkeys
-# ([clipboard] ctrl-shift-v and [colour] ctrl-cmd-p, as mac-utils has them) are bound only
-# while mac-utils isn't running. In the split pair TeaUtils Dev runs these, and TeaWM Dev only
-# while TeaUtils Dev isn't running (`status` says which).
+# Safe, observable test keys, clear of the utilities' hotkeys ([clipboard] ctrl-shift-v and
+# [colour] ctrl-cmd-p). In the split pair TeaUtils Dev runs these, and TeaWM Dev only while
+# TeaUtils Dev isn't running (`status` says which).
 #
 # The dev script sets XDG_STATE_HOME to the checkout's .cache/, and keybinds run with the
 # app's environment, so this lands in .cache/keybind-fired. ($PWD would be your home
@@ -26,11 +24,9 @@ super-shift-f11 = 'echo "keybind output goes to the log"; echo "and so does stde
 # Screen Recording for that app (TeaUtils Dev in the pair; the colour picker needs it too).
 super-s = "screencapture -i -c"
 super-shift-s = "open -a Screenshot"
-# Your launcher keys (dendrix sets them for mac-utils). Commented out: mac-utils binds the same
-# keys through Carbon, and a teacup binding swallows its keys before Carbon sees them, so with
-# these live, TeaWM Dev next to mac-utils would take them over. Uncomment them only while
-# mac-utils is stopped (docs/testing-stage-6c.md section 6), and comment them out again before
-# starting it.
+# Your launcher keys, as dendrix sets them. A teacup
+# binding swallows its keys before Carbon hotkeys are matched, so while a dev app runs these,
+# it has the keys, not any other app that binds the same ones.
 super-enter = "open -a Ghostty"
 super-e = "open -a Finder"
 super-b = "open -a Helium"
@@ -48,6 +44,7 @@ mouse_follows_focus = "lazy"
 [wm.swipe]
 fingers = 3
 direction = "natural"
+# preview = false              # the overlay showing where a swipe will land; on by default
 
 # Workspaces on ctrl-1…9 and ctrl-shift-1…9, on top of the super-1…9 defaults.
 [wm.bindings]
@@ -92,12 +89,18 @@ workspace = 4
 bundle = "com.spotify.client"
 workspace = 5
 
-# The utilities (roadmap step 6), as dendrix sets them for mac-utils. Only for a dev app with
-# the utilities in it (`.#dev-utils`, `.#dev`), and only with mac-utils stopped: next to it
-# they stay off (docs/testing-stage-6.md). TeaWM Dev skips these sections.
+# Multiple monitors (docs/window-manager.md): pin workspaces to a display. Left off, so one
+# monitor behaves exactly as before; uncomment with a monitor attached to try it. A display is
+# "main", "built-in", "external" or a UUID from `tea-wm wm displays`.
+# [wm.pins]
+# 2 = "external"
+# 5 = "built-in"
+
+# The utilities (roadmap step 6), as dendrix sets them. Only for a dev app with the utilities
+# in it (`.#dev-utils`, `.#dev`); TeaWM Dev skips these sections.
 [clipboard]
 enabled = true
-hotkey = "ctrl-shift-v"    # mac-utils' [hotkeys] clipboard
+hotkey = "ctrl-shift-v"
 history_size = 200
 poll_interval = 0.5
 store_images = true
@@ -121,17 +124,17 @@ hold = "super"             # ctrl-cmd, from [keys]
 timeout_ms = 200
 
 [scroll]
-reverse_mouse = true       # mac-utils' default, which you never switched off
+reverse_mouse = true
 
 [cleaner]
 timeout = 60
 exit_hold = 2
-hotkey = ""               # mac-utils' [hotkeys] cleaner: none
+hotkey = ""               # none
 
 [colour]
 format = "hex"
-hotkey = "ctrl-cmd-p"     # mac-utils' [hotkeys] colour; super-p here
+hotkey = "ctrl-cmd-p"     # super-p here
 
 [suspend]
 prevent_display_sleep = true
-hotkey = ""               # mac-utils' [hotkeys] suspend: none
+hotkey = ""               # none

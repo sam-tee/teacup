@@ -1,6 +1,6 @@
 import AppKit
 
-// Throwaway programs answering the five questions in roadmap step 1. docs/spikes.md says how
+// Throwaway programs answering the five questions in roadmap step 1. The spike notes say how
 // to run each one and what to look for.
 
 let usage = """

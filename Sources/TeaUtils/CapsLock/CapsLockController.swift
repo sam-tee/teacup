@@ -5,7 +5,7 @@ import TeaKit
 import TeaUtilsCore
 
 /// Caps Lock tap-hold: maps Caps Lock to F18 at the HID level, then `CapsLockEngine` turns F18
-/// into the tap key or the hold modifiers. Ported from mac-utils' CapsLockController.
+/// into the tap key or the hold modifiers.
 ///
 /// The mapping is written by `/usr/bin/hidutil` (`CapsLockMapping`), and only what a fresh read
 /// shows afterwards counts. If no keyboard took it, the mapping isn't claimed, `status` says
@@ -17,8 +17,12 @@ import TeaUtilsCore
 /// mapping on, recorded in `caps-lock.json` in the app's state directory; the next start
 /// takes it over, or takes it off if Caps Lock is now off.
 ///
-/// mac-utils makes the identical entry, so while it runs nothing here touches the mapping
-/// (`relinquish`): not on start, not on quit, not from the record a crash left.
+/// Other tools may change the same `UserKeyMapping`. If ours goes missing from a keyboard
+/// (nix-darwin's activation rewrites the property), the 15 s check, a wake or a new keyboard
+/// puts it back; taking it off puts back only what it first replaced on each keyboard, and
+/// leaves alone a keyboard that no longer carries it. An identical Caps Lock → F18 entry made
+/// by another tool can't be told apart from ours, so it's treated as ours and taken off with
+/// it: only one tool should manage this key.
 @MainActor
 final class CapsLockController {
     private var engine: CapsLockEngine?
@@ -52,30 +56,11 @@ final class CapsLockController {
     /// The mapping should be on: Caps Lock is on and its tap is running.
     private var wantsMapping: Bool { settings != nil && isRunning }
 
-    /// The one way in while the utilities may run: on with these settings, or off (nil).
+    /// The one way in: on with these settings, or off (nil).
     func set(_ wanted: CapsLockSettings?) {
         guard let wanted else { return disable() }
         settings = wanted
         start()
-    }
-
-    /// mac-utils started (or was already running): stop the tap and leave the mapping to it.
-    /// Its entry is the same as ours and it has already taken it on (its `set(true)` saw no
-    /// change), so taking ours off would break its Caps Lock. Forgets that the mapping is ours,
-    /// so a quit while mac-utils runs touches nothing.
-    func relinquish() {
-        stopWatching()
-        engine?.stop()
-        settings = nil
-        if mappedHere || record.mapped {
-            utilsLog.notice("caps lock: mac-utils is running; leaving the Caps Lock → F18 mapping to it")
-        }
-        mappedHere = false
-        mappingFailure = nil
-        // Keeps what ours replaced: mac-utils takes its entry off without putting that back,
-        // so when the utilities map again after it quits, their own quit still can.
-        saveRecord(KeyMappingRecord(mapped: false, replaced: record.replaced))
-        setProblem(nil)
     }
 
     /// On quit.

@@ -7,11 +7,6 @@ import Foundation
 // edge of the usable area; screen x = area.minX + stripX - viewOffset.
 
 extension WMCore {
-    func screen(for n: Int) -> Screen? {
-        let id = ws(n).screen
-        return screens.first { $0.id == id } ?? screens.first
-    }
-
     /// Where the strip lives: the visible frame minus the outer padding.
     func area(_ s: Screen) -> Rect { s.visibleFrame.insetBy(config.outerPadding) }
 
@@ -50,12 +45,17 @@ extension WMCore {
         var out: [WindowID: Rect] = [:]
         let w = ws(n), a = area(s), g = config.gaps
         for (col, pos) in zip(w.columns, stripLayout(n, on: s)) {
-            let x = columnScreenX(pos.x, workspace: n, screen: s, width: pos.width)
+            var x = columnScreenX(pos.x, workspace: n, screen: s, width: pos.width)
             let (top, height) = col.width == .fill ? (s.frame.minY, s.frame.height) : (a.minY, a.height)
+            var park = false
+            if screens.count > 1 {
+                (x, park) = clearOfNeighbours(x, width: pos.width, top: top, height: height, on: s)
+            }
             let rows = Double(col.windows.count)
             let h = (height - g * (rows - 1)) / rows
             for (r, id) in col.windows.enumerated() where !(windows[id]?.isFullscreen ?? true) {
-                out[id] = Rect(x: x, y: top + Double(r) * (h + g), width: pos.width, height: h).rounded()
+                let rect = Rect(x: x, y: top + Double(r) * (h + g), width: pos.width, height: h).rounded()
+                out[id] = park ? parked(rect, on: s) : rect
             }
         }
         for id in w.floating where !(windows[id]?.isAway ?? true) {
@@ -73,6 +73,25 @@ extension WMCore {
         return x + w / 2 < s.frame.midX ? s.frame.minX - w + config.parkingSliver : s.frame.maxX - config.parkingSliver
     }
 
+    /// With more than one display, a column must not show up on a neighbour (design 4.6).
+    /// macOS draws a window only on the display holding most of it, so a partly visible
+    /// column that is mostly over a neighbour would be drawn there, and a sliver's body would
+    /// be too. Such a column goes to a sliver on an edge with no display beyond it, the side
+    /// nearer its place first, or failing both, to a parking spot. Returns the x and whether
+    /// to park it.
+    func clearOfNeighbours(_ x: Double, width w: Double, top: Double, height: Double, on s: Screen) -> (Double, Bool) {
+        let r = Rect(x: x, y: top, width: w, height: height)
+        let mine = Displays.overlap(r, s.frame)
+        let theirs = screens.filter { $0.id != s.id }.map { Displays.overlap(r, $0.frame) }.max() ?? 0
+        if theirs == 0 || mine > theirs { return (x, false) }
+        let left = s.frame.minX - w + config.parkingSliver, right = s.frame.maxX - config.parkingSliver
+        let sides = x + w / 2 < s.frame.midX ? [left, right] : [right, left]
+        for side in sides where Displays.isClear(Rect(x: side, y: top, width: w, height: height), of: s, in: screens) {
+            return (side, false)
+        }
+        return (x, true)
+    }
+
     func floatFrame(_ id: WindowID, on s: Screen) -> Rect {
         if let f = windows[id]?.floatFrame { return f }
         return centred(windows[id]?.naturalSize ?? Size(width: 800, height: 600), on: s)
@@ -85,15 +104,16 @@ extension WMCore {
         return Rect(x: v.midX - w / 2, y: v.midY - h / 2, width: w, height: h).rounded()
     }
 
-    /// Where every window should be: the current workspace laid out, every other workspace's
-    /// windows parked in the bottom-right corner with their own size, so switching back is a
-    /// move and not a resize (3.3, spike 2). macOS pushes parked windows up by their title-bar
-    /// height; that's fine, because frames are only re-sent when this target changes.
+    /// Where every window should be: each display's workspace laid out, every hidden
+    /// workspace's windows parked at their own size, so switching back is a move and not a
+    /// resize (3.3, spike 2): in the bottom-right corner with one display, and with more, off
+    /// every display (`Displays.parkingSpot`). macOS pushes parked windows up by their
+    /// title-bar height; that's fine, because frames are only re-sent when this target changes.
     public var targetFrames: [WindowID: Rect] {
         var out: [WindowID: Rect] = [:]
         for w in workspaces {
             let rects = arrange(w.number)
-            if w.number == currentWorkspace {
+            if isShown(w.number) {
                 out.merge(rects) { a, _ in a }
             } else if let s = screen(for: w.number) {
                 for (id, r) in rects { out[id] = parked(r, on: s) }
@@ -107,9 +127,10 @@ extension WMCore {
         return out
     }
 
-    /// Where a window of a hidden workspace waits: the bottom-right corner, at its own size.
+    /// Where a window of a hidden workspace waits, at its own size: the bottom-right corner
+    /// of its display, or with more than one display, a spot that shows on none of the others.
     func parked(_ r: Rect, on s: Screen) -> Rect {
-        Rect(x: s.frame.maxX - config.parkingSliver, y: s.frame.maxY - config.parkingSliver, width: r.width, height: r.height)
+        Displays.parkingSpot(r.size, home: s, screens: screens, sliver: config.parkingSliver)
     }
 
     /// One window's entry in `targetFrames`, laying out only its own workspace. For queries
@@ -121,14 +142,15 @@ extension WMCore {
             return floatFrame(id, on: s)
         }
         guard let n = workspaceOf(id), let r = arrange(n)[id] else { return nil }
-        if n == currentWorkspace { return r }
+        if isShown(n) { return r }
         return screen(for: n).map { parked(r, on: $0) }
     }
 
-    /// The current workspace's visible floating windows, bottom to top, with the focused one
-    /// last so raising them doesn't bury it.
+    /// The visible floating windows, bottom to top: other displays' first, then the current
+    /// workspace's and the sticky ones, with the focused one last so raising them doesn't bury it.
     func raiseOrder() -> [WindowID] {
-        var order = (ws(currentWorkspace).floating + sticky).filter { !(windows[$0]?.isAway ?? true) }
+        let others = Set(shown.values).subtracting([currentWorkspace]).sorted().flatMap { ws($0).floating }
+        var order = (others + ws(currentWorkspace).floating + sticky).filter { !(windows[$0]?.isAway ?? true) }
         if let f = focusedWindow, let i = order.firstIndex(of: f) {
             order.remove(at: i)
             order.append(f)
@@ -174,16 +196,25 @@ extension WMCore {
 
     // MARK: - Hit test
 
-    /// The window under `p` on the current workspace, floating windows first (they're on
-    /// top). Parked windows are never hit: they belong to other workspaces.
+    /// The window under `p` on the workspace shown on the display under it (the current one
+    /// if `p` is on no display), floating windows first (they're on top, and any display's
+    /// count, wherever they've been dragged). Parked windows are never hit: they belong to
+    /// hidden workspaces.
     public func hitTest(_ p: Point) -> PointerHit? {
-        guard let s = screen(for: currentWorkspace) else { return nil }
-        let rects = arrange(currentWorkspace)
+        let n = workspace(at: p) ?? currentWorkspace
+        guard let s = screen(for: n) else { return nil }
+        let rects = arrange(n)
         for id in raiseOrder().reversed() {
-            let r = windows[id]?.isSticky == true ? floatFrame(id, on: s) : rects[id]
+            let r: Rect? = if windows[id]?.isSticky == true {
+                screen(for: currentWorkspace).map { floatFrame(id, on: $0) }
+            } else if let m = workspaceOf(id), m != n {
+                screen(for: m).map { floatFrame(id, on: $0) }
+            } else {
+                rects[id]
+            }
             if let r, r.contains(p) { return PointerHit(window: id, isFullyVisible: true, isFloating: true) }
         }
-        for col in ws(currentWorkspace).columns {
+        for col in ws(n).columns {
             for id in col.windows {
                 guard let r = rects[id], r.contains(p) else { continue }
                 let full = r.minX >= s.frame.minX - 0.5 && r.maxX <= s.frame.maxX + 0.5

@@ -81,7 +81,7 @@ private let teaUtils = ConfigSchema(modules: [.utils], sections: utilsSections)
         #expect(config.keybinds[1].id == "keybinds.super-shift-f12")
     }
 
-    /// dendrix's launcher keys for mac-utils, as nix-darwin's TOML generator writes them
+    /// dendrix's launcher keys, as nix-darwin's TOML generator writes them
     /// (basic strings, `"` escaped), and as you'd write them by hand.
     @Test func launcherKeybinds() throws {
         let r = teacup.parse(#"""

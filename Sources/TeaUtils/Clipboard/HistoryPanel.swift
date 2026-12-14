@@ -11,7 +11,6 @@ final class KeyablePanel: NSPanel {
 /// Maccy-style history popup, centred on the screen you're working on: type to filter,
 /// ↑/↓ to move, ⏎ / click / ⌘1–9 to put the item on top of the clipboard (⇧⏎ / ⇧-click
 /// also paste it), ⌥⌫ delete, ⌘P pin, esc to close. Long items get a full preview alongside.
-/// Copied from mac-utils as it was.
 @MainActor
 final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate {
     private let history: ClipboardHistory
@@ -240,7 +239,7 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
         case 36 where mods.isEmpty || mods == .shift, 76 where mods.isEmpty || mods == .shift: // return / enter; ⇧ also pastes
             choose(table.selectedRow, paste: mods == .shift); return nil
         case 51 where mods == .option: deleteSelected(); return nil // ⌥⌫
-        // ⌘P, not mac-utils' ⌥P: ⌥P is a character (π), and it could reach the search field.
+        // ⌘P, not ⌥P: ⌥P is a character (π), and it could reach the search field.
         case 35 where mods == .command: togglePinSelected(); return nil // ⌘P
         default:
             // No ⇧⌘N paste variant: ⇧⌘3/4/5 are the system screenshot shortcuts.

@@ -21,18 +21,18 @@ import Testing
         #expect(caps == CapsLockSettings())
         #expect(!caps.enabled)
         #expect(caps.tap.key == "escape" && caps.tap.modifiers.isEmpty)
-        #expect(caps.hold == KeyCombo.defaultSuper) // mac-utils' ctrl-cmd-opt
+        #expect(caps.hold == KeyCombo.defaultSuper) // ctrl-cmd-opt
         #expect(caps.timeoutMs == 200)
         #expect(config.section("scroll", as: ScrollSettings.self)?.reverseMouse == true)
         #expect(config.section("cleaner", as: CleanerSettings.self) == CleanerSettings())
         let clip = try #require(config.section("clipboard", as: ClipboardSettings.self))
         #expect(clip == ClipboardSettings())
-        #expect(clip.hotkey?.display == "⌃⇧V") // mac-utils' [hotkeys] clipboard
+        #expect(clip.hotkey?.display == "⌃⇧V")
         #expect(clip.searchMode == .exact && clip.historySize == 200 && clip.ignoreTypes.count == 5)
         let colour = try #require(config.section("colour", as: ColourSettings.self))
         #expect(colour == ColourSettings())
         #expect(colour.format == .hex)
-        #expect(colour.hotkey?.display == "⌃⌘P") // mac-utils' [hotkeys] colour
+        #expect(colour.hotkey?.display == "⌃⌘P")
         let suspend = try #require(config.section("suspend", as: SuspendSettings.self))
         #expect(suspend == SuspendSettings())
         #expect(suspend.preventDisplaySleep && suspend.hotkey == nil)
@@ -149,7 +149,7 @@ import Testing
         #expect(module.configSections.allSatisfy { $0.module == .utils })
     }
 
-    /// The dev run's config is meant to be the real setup, with mac-utils stopped.
+    /// The dev run's config is meant to be the real setup.
     @Test func devConfigIsValid() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "dev-config.toml")
@@ -167,13 +167,12 @@ import Testing
         #expect(clip.hotkey?.display == "⌃⇧V")
         #expect(clip.enabled && clip.historySize == 200 && clip.pollInterval == 0.5 && clip.maxItemMB == 20)
         #expect(clip.ignoreTypes == ClipFilter.defaultIgnoredTypes)
-        // mac-utils' default, which is super-p here.
+        // The default, which is super-p here.
         #expect(config.section("colour", as: ColourSettings.self)?.hotkey?.modifiers == [.control, .command])
     }
 }
 
-/// `[colour]`, `[suspend]` and `[cleaner] hotkey`: mac-utils' keys, with its `[hotkeys]`
-/// moved into each section.
+/// `[colour]`, `[suspend]` and `[cleaner] hotkey`: each utility's hotkey in its own section.
 @MainActor @Suite struct ColourSuspendSettingsTests {
     @Test func everyKey() throws {
         let (c, problems) = parse("""
@@ -249,8 +248,7 @@ import Testing
     }
 }
 
-/// `[clipboard]`, with mac-utils' config tests ported (`overridesAndWarnings`,
-/// `configParsesSearchMode`).
+/// `[clipboard]`: overrides, warnings and the search mode.
 @MainActor @Suite struct ClipboardSettingsTests {
     private func clip(_ text: String) -> (ClipboardSettings?, [String]) {
         let (c, problems) = parse(text)

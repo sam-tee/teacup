@@ -107,7 +107,7 @@ public struct ScrollFlip: OptionSet, Sendable, Hashable {
 public typealias ScrollRewriter = @Sendable (ScrollEventInfo) -> ScrollFlip
 
 /// The three representations of a scroll delta that a scroll event carries. Apps read
-/// different ones, so a flip has to negate all of them. From mac-utils.
+/// different ones, so a flip has to negate all of them.
 public struct ScrollDeltas: Equatable, Sendable {
     public var lines: Int64
     public var fixedPoint: Double
@@ -190,6 +190,29 @@ public struct SwallowRule: Equatable, Sendable {
 
 public enum SwipeDirection: String, Sendable, CaseIterable {
     case left, right, up, down
+
+    public var isHorizontal: Bool { self == .left || self == .right }
+}
+
+/// Where a swipe in progress has got to (`SwipeRecogniser.progress(at:)`), for the preview
+/// that follows the fingers (design 4.2). A step is taken the moment the travel reaches the
+/// threshold, never at lift, so lifting the fingers commits nothing: `steps` is every step
+/// the swipe will have taken if it ended now.
+public struct SwipeProgress: Equatable, Sendable {
+    /// The direction it fired in, or until then the larger axis of the travel so far. Nil
+    /// before the fingers have moved at all.
+    public var direction: SwipeDirection?
+    /// Travel along `direction` as a fraction of the threshold, 0–1: how close the next step
+    /// is. 1 once it fired, since a swipe takes one step at most.
+    public var fraction: Double
+    /// Steps taken in this swipe: 0, or 1 once it fired.
+    public var steps: Int
+
+    public init(direction: SwipeDirection?, fraction: Double, steps: Int) {
+        self.direction = direction
+        self.fraction = fraction
+        self.steps = steps
+    }
 }
 
 /// Turns timestamped gesture samples into discrete swipes: one direction per swipe, the
@@ -207,13 +230,15 @@ public enum SwipeDirection: String, Sendable, CaseIterable {
 ///
 /// Travel is the average movement of the fingers seen in consecutive samples, matched by
 /// touch ID, as the spike measured it: so a finger landing or lifting doesn't count as a jump.
+/// `progress(at:)` says how far the swipe in progress has got, for the WM's preview.
 public struct SwipeRecogniser: Sendable {
     public var fingers: Int
     public var threshold: Double
     public var idleTimeout: TimeInterval
 
     private var tracking = false
-    private var fired = false
+    /// The direction this swipe fired in; nil until it does.
+    private var fired: SwipeDirection?
     private var lastTime: TimeInterval = 0
     private var last: [Int: (x: Double, y: Double)] = [:]
     /// Accumulated average finger travel since the swipe began.
@@ -231,7 +256,7 @@ public struct SwipeRecogniser: Sendable {
 
     public mutating func reset() {
         tracking = false
-        fired = false
+        fired = nil
         last = [:]
         travel = (0, 0)
     }
@@ -259,12 +284,30 @@ public struct SwipeRecogniser: Sendable {
             travel.x += dx / Double(matched)
             travel.y += dy / Double(matched)
         }
-        guard !fired, max(abs(travel.x), abs(travel.y)) >= threshold else { return nil }
-        fired = true
+        guard fired == nil, max(abs(travel.x), abs(travel.y)) >= threshold else { return nil }
+        let d = leading
+        fired = d
+        return d
+    }
+
+    /// The larger axis of the travel so far, and its sign. Ties go to horizontal.
+    private var leading: SwipeDirection {
         if abs(travel.x) >= abs(travel.y) {
             return travel.x < 0 ? .left : .right
         }
         return travel.y < 0 ? .down : .up
+    }
+
+    /// The swipe in progress at `time`, or nil if there is none: no sample with `fingers`
+    /// touches yet, or none for `idleTimeout`, which is when a swipe ends (there is no lift
+    /// event). Pure: it reads the state the last `feed` left.
+    public func progress(at time: TimeInterval) -> SwipeProgress? {
+        guard tracking, time - lastTime <= idleTimeout else { return nil }
+        if let fired { return SwipeProgress(direction: fired, fraction: 1, steps: 1) }
+        if travel.x == 0, travel.y == 0 { return SwipeProgress(direction: nil, fraction: 0, steps: 0) }
+        let d = leading
+        let along = d.isHorizontal ? abs(travel.x) : abs(travel.y)
+        return SwipeProgress(direction: d, fraction: min(1, along / threshold), steps: 0)
     }
 }
 

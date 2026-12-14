@@ -23,6 +23,11 @@ public final class WMModule: NSObject, TeaModule {
     private var switchedOff = false
     private var otherWMs: [String] = []
     private var gestures = GestureMapper()
+    /// Where a swipe will land, while the fingers move (`[wm.swipe] preview`).
+    private lazy var preview = SwipePreview { [weak self] in
+        guard let self else { return true }
+        return self.gestures.swipeProgress(at: WMHost.now()) == nil
+    }
     /// Swipes recognised and what they ran, for `status`.
     private var swipeCount = 0
     private var lastSwipe: String?
@@ -40,7 +45,7 @@ public final class WMModule: NSObject, TeaModule {
     public var configSections: [ConfigSection] { [WMSettings.section] }
 
     public var commands: [ModuleCommand] {
-        [ModuleCommand(name: "wm", summary: "window manager: commands (focus left, workspace 3…), windows, workspaces, state, rescue") { [weak self] args in
+        [ModuleCommand(name: "wm", summary: "window manager: commands (focus left, workspace 3…), windows, workspaces, displays, state, rescue") { [weak self] args in
             guard let self else { return .fail("wm: shutting down") }
             return self.cli(args)
         }]
@@ -55,6 +60,8 @@ public final class WMModule: NSObject, TeaModule {
         let new = config.section("wm", as: WMSettings.self) ?? WMSettings()
         let changed = new != settings
         settings = new
+        // A reload mid-swipe resets the recogniser below; the preview goes with it.
+        if changed { preview.hide(animated: false) }
         bindingsRegistered = wantsBindings
         if bindingsRegistered {
             for b in new.bindings {
@@ -89,7 +96,10 @@ public final class WMModule: NSObject, TeaModule {
         started = true
         let ws = NSWorkspace.shared.notificationCenter
         observers.append(ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.checkSystem() }
+            MainActor.assumeIsolated {
+                self?.preview.hide(animated: false)
+                self?.checkSystem()
+            }
         })
         // An app WM (AeroSpace, Amethyst) that quits frees us to start.
         observers.append(ws.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
@@ -160,6 +170,7 @@ public final class WMModule: NSObject, TeaModule {
     private func startWM(_ host: TeaHost) {
         let w = WMHost(config: settings.core, layoutURL: host.stateDirectory.appending(path: "wm-layout.json"))
         w.onChange = { [weak self] in self?.updateStatusTitle() }
+        w.ignoredWindows = { [weak self] in self?.preview.windowIDs ?? [] }
         wm = w
         w.start()
     }
@@ -167,6 +178,7 @@ public final class WMModule: NSObject, TeaModule {
     /// Puts every window back on screen, then lets go of them.
     private func stopWM() {
         host?.input.unsubscribe(id: "wm")
+        preview.hide(animated: false)
         guard let w = wm else { return }
         wm = nil
         w.stop()
@@ -191,10 +203,20 @@ public final class WMModule: NSObject, TeaModule {
         guard let wm else { return }
         switch sample {
         case .gesture(let g):
-            if let c = gestures.gesture(g) {
+            let step = gestures.gesture(g)
+            if let c = step {
                 swipeCount += 1
                 lastSwipe = c.description
                 wm.run(c)
+            }
+            // After the step, so the preview reads its result. Every trackpad frame comes
+            // through here; the preview returns at once unless a swipe is under way. Progress
+            // is read on the same clock as the preview's hide check, so a late frame of a
+            // swipe it has already called over can't bring it back.
+            if settings.swipePreview, wm.isSynced {
+                let now = WMHost.now()
+                preview.follow(gestures.swipeProgress(at: now), stepped: step != nil, gestures: gestures,
+                               core: wm.core, time: now)
             }
         case .scroll(let s):
             if let c = gestures.scroll(s) { wm.run(c) }
@@ -231,6 +253,17 @@ public final class WMModule: NSObject, TeaModule {
         NSRunningApplication(processIdentifier: pid)?.localizedName ?? bundleID ?? "pid \(pid)"
     }
 
+    /// `Built-in Retina Display [1]` (focused) or `LG UltraFine 2`: the display and the
+    /// workspace it shows.
+    private func displaySummary(_ d: DisplayInfo) -> String {
+        let n = d.workspace.map(String.init) ?? "-"
+        return "\(displayName(d)) \(d.isFocused ? "[\(n)]" : n)"
+    }
+
+    private func displayName(_ d: DisplayInfo) -> String {
+        d.name.isEmpty ? "display \(d.id)" : d.name
+    }
+
     private func label(_ w: WindowInfo) -> String {
         let app = appName(w.pid, w.bundleID)
         return w.title.isEmpty ? app : "\(app): \(w.title)"
@@ -245,12 +278,14 @@ public final class WMModule: NSObject, TeaModule {
         var lines = [
             "running: \(core.windowList().count) windows in \(wm.appCount) apps\(wm.isSynced ? "" : " (syncing)")",
             "workspaces: \(spaces.joined(separator: " "))",
+            "displays: " + core.displayList().map(displaySummary).joined(separator: "; "),
         ]
         if let f = core.focusedWindow, let w = core.window(f) { lines.append("focused: \(w.id) \(label(w))") }
         let fullscreen = core.windowList().filter(\.isFullscreen)
         if !fullscreen.isEmpty { lines.append("fullscreen: " + fullscreen.map { "\($0.id) \(label($0))" }.joined(separator: ", ")) }
         lines.append("space changes seen: \(wm.spaceChanges)")
-        lines.append("swipes: \(swipeCount) recognised" + (lastSwipe.map { ", last \($0)" } ?? ""))
+        lines.append("swipes: \(swipeCount) recognised" + (lastSwipe.map { ", last \($0)" } ?? "")
+            + (settings.swipePreview ? "; preview on, shown \(preview.shownCount) times" : "; preview off"))
         lines += wm.statsLines()
         return lines
     }
@@ -262,6 +297,8 @@ public final class WMModule: NSObject, TeaModule {
         if let wm {
             let core = wm.core
             var head = "Workspace \(core.currentWorkspace)"
+            let displays = core.displayList()
+            if displays.count > 1, let d = displays.first(where: \.isFocused) { head += " on \(displayName(d))" }
             if let f = core.focusedWindow, let w = core.window(f) {
                 let l = label(w)
                 head += " · " + (l.count > 50 ? String(l.prefix(49)) + "…" : l)
@@ -316,6 +353,7 @@ public final class WMModule: NSObject, TeaModule {
         let queries = [
             "windows [--json]       managed windows",
             "workspaces [--json]    workspaces and their columns",
+            "displays [--json]      displays, the workspace each shows, and their UUIDs for [wm.pins]",
             "state --json           everything, including the saved layout",
             "rescue                 bring every window on screen (and keep running)",
             "reapply                send every window its frame again",
@@ -339,6 +377,10 @@ public final class WMModule: NSObject, TeaModule {
             if rest == ["--json"] { return .ok(Self.json(core.workspaceList())) }
             guard rest.isEmpty else { return .fail("usage: wm workspaces [--json]", code: 2) }
             return .ok(workspacesText(core))
+        case "displays":
+            if rest == ["--json"] { return .ok(Self.json(core.displayList())) }
+            guard rest.isEmpty else { return .fail("usage: wm displays [--json]", code: 2) }
+            return .ok(displaysText(core))
         case "state":
             guard rest == ["--json"] else { return .fail("usage: wm state --json", code: 2) }
             return .ok(Self.json(WMState(core)))
@@ -378,19 +420,43 @@ public final class WMModule: NSObject, TeaModule {
         }
         lines.append("")
         lines.append("flags: * focused, s sticky, m minimised or hidden, F native fullscreen, tN with N other tabs")
+        lines.append("displays: " + core.displayList().map(displaySummary).joined(separator: "; "))
+        return lines.joined(separator: "\n")
+    }
+
+    private func displaysText(_ core: WMCore) -> String {
+        var lines: [String] = []
+        for d in core.displayList() {
+            var flags: [String] = []
+            if d.isFocused { flags.append("focused") }
+            if d.isMain { flags.append("main") }
+            flags.append(d.isBuiltIn ? "built-in" : "external")
+            let size = "\(Int(d.frame.width))×\(Int(d.frame.height)) at \(Int(d.frame.x)),\(Int(d.frame.y))"
+            lines.append("\(displayName(d)) (\(flags.joined(separator: ", "))): \(size)")
+            lines.append("  shows \(d.workspace.map(String.init) ?? "-"); workspaces \(d.workspaces.map(String.init).joined(separator: " "))"
+                + (d.pinned.isEmpty ? "" : "; pinned \(d.pinned.map(String.init).joined(separator: " "))"))
+            lines.append("  uuid \(d.uuid ?? "unknown"), id \(d.id)")
+        }
+        lines.append("")
+        lines.append("left to right; focus-display next goes rightwards and wraps")
         return lines.joined(separator: "\n")
     }
 
     private func workspacesText(_ core: WMCore) -> String {
-        core.workspaceList().map { w in
+        let displays = core.displayList()
+        let several = displays.count > 1
+        let names = Dictionary(displays.map { ($0.id, displayName($0)) }, uniquingKeysWith: { a, _ in a })
+        return core.workspaceList().map { w in
             var parts = [w.isCurrent ? "[\(w.number)]" : (w.isPrevious ? "(\(w.number))" : " \(w.number) ")]
-            if w.windowCount == 0 { return parts[0] + " empty" }
+            if several { parts.append(w.isVisible ? "on \(names[w.screen] ?? "?")" : "(\(names[w.screen] ?? "?"))") }
+            if w.windowCount == 0 { return parts.joined(separator: " ") + " empty" }
             parts.append(w.columns.map { "[" + $0.map(String.init).joined(separator: " ") + "]" }.joined(separator: " "))
             if !w.floating.isEmpty { parts.append("floating " + w.floating.map(String.init).joined(separator: " ")) }
             if !w.minimised.isEmpty { parts.append("minimised " + w.minimised.map(String.init).joined(separator: " ")) }
             if let f = w.focusedWindow { parts.append("focus \(f)") }
             return parts.joined(separator: " ")
         }.joined(separator: "\n") + "\n\n[n] current, (n) previous; columns left to right"
+            + (several ? "; \"on\" the display showing it, (in brackets) the one a hidden workspace waits on" : "")
     }
 
     private func pad(_ s: String, _ n: Int) -> String { s.padding(toLength: max(n, s.count + 1), withPad: " ", startingAt: 0) }
@@ -408,6 +474,7 @@ struct WMState: Encodable {
     var previousWorkspace: Int?
     var focusedWindow: WindowID?
     var screens: [Screen]
+    var displays: [DisplayInfo]
     var windows: [WindowInfo]
     var workspaces: [WorkspaceInfo]
     var targetFrames: [String: Rect]
@@ -418,6 +485,7 @@ struct WMState: Encodable {
         previousWorkspace = core.previousWorkspace
         focusedWindow = core.focusedWindow
         screens = core.screens
+        displays = core.displayList()
         windows = core.windowList()
         workspaces = core.workspaceList()
         targetFrames = Dictionary(uniqueKeysWithValues: core.targetFrames.map { ("\($0.key)", $0.value) })

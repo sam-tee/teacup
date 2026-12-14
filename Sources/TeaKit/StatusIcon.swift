@@ -1,7 +1,7 @@
 import AppKit
 
-/// Menubar icon: the teacup from mac-utils (bowl on the right, looped handle on the left),
-/// without its steam, which there meant "sleep suspended".
+/// Menubar icon: a teacup (bowl on the right, looped handle on the left), as a template
+/// image so it follows the menubar's appearance.
 enum StatusIcon {
     static let size = NSSize(width: 20, height: 18)
 

@@ -1,6 +1,6 @@
 import Foundation
 
-// Pure: Foundation only. Ported from mac-utils' MacUtilsCore/TapHold.swift.
+// Pure: Foundation only.
 
 /// Tap-hold decision for one trigger key ("hold on other press").
 ///
@@ -109,7 +109,8 @@ public enum UserKeyMapping {
     /// HID usages (page 7, keyboard) as `UserKeyMapping` writes them.
     public static let capsLock: UInt64 = 0x7_0000_0039
     public static let f18: UInt64 = 0x7_0000_006D
-    /// Caps Lock → F18: the same entry mac-utils makes, so the two must never both manage it.
+    /// Caps Lock → F18. The property doesn't record who made an entry, so another tool making
+    /// this same one can't be told apart from it.
     public static let capsLockToF18 = Entry(src: capsLock, dst: f18)
 
     /// Maps `src` to `dst`, replacing any other mapping of `src`. Also returns the mapping it

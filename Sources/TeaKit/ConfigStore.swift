@@ -1,6 +1,6 @@
 import Foundation
 
-/// Loads the config and reloads it live, adapted from mac-utils' ConfigStore.
+/// Loads the config and reloads it live.
 ///
 /// Which config is in force:
 ///  * a file with no problems comes into force as it is;

@@ -3,7 +3,7 @@ import Foundation
 /// The CLI side: a thin client that forwards argv to the running menubar app, except for
 /// `config`, which runs here.
 ///
-/// Unlike mac-utils it never launches the app: starting a window manager as a side effect of
+/// It never launches the app: starting a window manager as a side effect of
 /// `status` would be a surprise, and the conflict check might refuse it anyway.
 @MainActor
 struct CLI {

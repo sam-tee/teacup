@@ -1,6 +1,6 @@
 import Foundation
 
-// Pure: Foundation only. Copied from mac-utils' MacUtilsCore/Search.swift.
+// Pure: Foundation only.
 
 /// How the clipboard history popup (and `clip list --search`) matches a query.
 public enum SearchMode: String, CaseIterable, Sendable {

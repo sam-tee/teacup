@@ -3,15 +3,14 @@ import Foundation
 import TeaKit
 import TeaUtilsCore
 
-/// Tap-hold for the remapped Caps Lock key (F18, see `CapsLockMapping`). Ported from mac-utils'
-/// CapsLockEngine.
+/// Tap-hold for the remapped Caps Lock key (F18, see `CapsLockMapping`).
 ///
 /// A HID-level event tap on a dedicated thread, so typing never waits on the main thread, and
 /// so it runs before the input centre's session tap: the window manager's key bindings see the
 /// modifiers it adds (design 2.2). All state below is touched only on that thread; the public
 /// methods hop onto it.
 ///
-/// One change from mac-utils: scroll events are in the mask too, so a held Caps Lock adds its
+/// Scroll events are in the mask too, so a held Caps Lock adds its
 /// modifiers to the wheel as a real modifier key would (`super` + scroll in the window
 /// manager). They never decide a pending tap-hold.
 final class CapsLockEngine: @unchecked Sendable {
@@ -25,7 +24,7 @@ final class CapsLockEngine: @unchecked Sendable {
     /// kVK_F18: what Caps Lock is mapped to.
     static let trigger: CGKeyCode = 0x4F
 
-    /// Marks events we post so the tap lets them through untouched. mac-utils uses 'MUTL'.
+    /// Marks events we post so the tap lets them through untouched.
     private static let marker: Int64 = 0x5443_5550 // 'TCUP'
 
     private var runLoop: CFRunLoop!

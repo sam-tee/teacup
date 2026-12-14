@@ -24,6 +24,7 @@ public struct WindowKey: Codable, Hashable, Comparable, Sendable, CustomStringCo
 }
 
 /// A display, from the adapter. Both frames are in AX coordinates (top-left origin, y down).
+/// The adapter lists the main display (the one with the menu bar, at the origin) first.
 public struct Screen: Codable, Equatable, Sendable {
     public var id: ScreenID
     /// The whole display. Slivers and parking are measured against this, because macOS's
@@ -32,11 +33,78 @@ public struct Screen: Codable, Equatable, Sendable {
     /// `NSScreen.visibleFrame`: the display minus a visible menu bar and Dock. The strip is
     /// laid out in here (design 3.1).
     public var visibleFrame: Rect
+    /// `CGDisplayCreateUUIDFromDisplayID`: the same display keeps it across reconnects and
+    /// reboots, where its `id` may change. Nil if macOS gave none.
+    public var uuid: String?
+    /// `NSScreen.localizedName`, for `status` and the CLI only.
+    public var name: String
+    /// `CGDisplayIsBuiltin`: the laptop's own panel.
+    public var isBuiltIn: Bool
 
-    public init(id: ScreenID, frame: Rect, visibleFrame: Rect? = nil) {
+    public init(id: ScreenID, frame: Rect, visibleFrame: Rect? = nil, uuid: String? = nil, name: String = "",
+                isBuiltIn: Bool = false) {
         self.id = id
         self.frame = frame
         self.visibleFrame = visibleFrame ?? frame
+        self.uuid = uuid
+        self.name = name
+        self.isBuiltIn = isBuiltIn
+    }
+
+    /// How the core remembers a display (design 4.6): its UUID, or its ID without one.
+    public var key: String { uuid ?? String(id) }
+
+    /// Same display, same place, same size. Name and UUID don't move a window, so a wake that
+    /// reads them differently for a moment changes no target.
+    func hasSameGeometry(as other: Screen) -> Bool {
+        id == other.id && frame == other.frame && visibleFrame == other.visibleFrame
+    }
+}
+
+/// A display named in `[wm.pins]` (design 4.6).
+public enum DisplayRef: Equatable, Sendable, CustomStringConvertible {
+    /// The main display: the one with the menu bar, at the origin.
+    case main
+    /// The laptop's own panel.
+    case builtIn
+    /// The first display that isn't built in, preferring one that isn't the main display, so
+    /// it means the second monitor on a desktop Mac too.
+    case external
+    /// A display UUID, as `tw wm displays` prints it.
+    case uuid(String)
+
+    public static func parse(_ text: String) -> DisplayRef? {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        switch t.lowercased() {
+        case "main": return .main
+        case "built-in", "builtin": return .builtIn
+        case "external": return .external
+        default:
+            return UUID(uuidString: t) != nil ? .uuid(t.uppercased()) : nil
+        }
+    }
+
+    public var description: String {
+        switch self {
+        case .main: "main"
+        case .builtIn: "built-in"
+        case .external: "external"
+        case .uuid(let u): u
+        }
+    }
+
+    /// The display this names among `screens`, if it's connected.
+    public func resolve(in screens: [Screen]) -> Screen? {
+        switch self {
+        case .main: return screens.first
+        case .builtIn: return screens.first(where: \.isBuiltIn)
+        case .external:
+            let main = screens.first?.id
+            return Displays.arranged(screens.filter { !$0.isBuiltIn }).min { a, b in
+                (a.id == main ? 1 : 0) < (b.id == main ? 1 : 0)
+            }
+        case .uuid(let u): return screens.first { $0.uuid?.uppercased() == u }
+        }
     }
 }
 
@@ -183,6 +251,10 @@ public struct WMConfig: Equatable, Sendable {
     /// The built-in picture-in-picture rule (`WMRule.pictureInPicture`).
     public var pictureInPictureRule = true
 
+    /// `[wm.pins]`: workspaces that always show on one display (design 4.6). A pinned
+    /// workspace whose display isn't connected lives on the main display until it returns.
+    public var pins: [Int: DisplayRef] = [:]
+
     public init() {}
 
     /// Every rule in the order they're applied: the built-in one first.
@@ -209,6 +281,9 @@ public struct WMConfig: Equatable, Sendable {
         if quitActivationWindow < 0 { out.append("quit_activation_window: can't be negative") }
         for (i, r) in rules.enumerated() {
             out += r.problems().map { "rules[\(i)].\($0)" }
+        }
+        for n in pins.keys.sorted() where !(1 ... WMCore.workspaceCount).contains(n) {
+            out.append("pins: \(n) isn't a workspace; expected 1 to \(WMCore.workspaceCount)")
         }
         return out
     }

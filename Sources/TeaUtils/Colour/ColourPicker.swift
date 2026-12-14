@@ -1,7 +1,7 @@
 import AppKit
 import TeaUtilsCore
 
-/// Full-screen colour picker, from mac-utils. A magnifying loupe follows the cursor with a
+/// Full-screen colour picker. A magnifying loupe follows the cursor with a
 /// halo in the colour under it and the hex value below. Scroll / +/- zoom, arrows nudge one
 /// point (⇧ for ten), click / return / space picks, esc / right-click cancels.
 ///
@@ -202,9 +202,9 @@ final class ColourPicker {
 /// Nearly transparent full-screen window that swallows clicks, scrolls and keys while picking.
 ///
 /// A non-activating panel, like the clipboard popup, so it gets the keys (esc, arrows) even when
-/// macOS doesn't let the app activate. mac-utils' was a plain window, which relied on
-/// `NSApp.activate()`; that worked from a Carbon hotkey, but teacup's hotkeys come from an
-/// event tap, and then macOS can refuse the activation, leaving esc with the app below.
+/// macOS doesn't let the app activate. A plain window would rely on `NSApp.activate()`, which
+/// works from a Carbon hotkey, but teacup's hotkeys come from an event tap, and then macOS can
+/// refuse the activation, leaving esc with the app below.
 private final class CatcherWindow: NSPanel {
     init(screen: NSScreen, picker: ColourPicker) {
         super.init(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)

@@ -1,18 +1,27 @@
 import AppKit
 import TeaUtilsCore
 
-/// Clipboard history, from mac-utils: polls the general pasteboard, applies the ignore rules,
-/// de-duplicates, and writes every change straight through to the database (`ClipStore`).
+/// Clipboard history: polls the general pasteboard, applies the ignore rules, de-duplicates,
+/// and writes every change straight through to the database (`ClipStore`).
 ///
-/// Runs only between `start` and `stop`, which the module calls as the config, the switches
-/// and mac-utils allow: stopped, there's no polling and the database is closed, so nothing is
-/// read or written while mac-utils runs.
+/// Runs only between `start` and `stop`, which the module calls as the config allows:
+/// stopped, there's no polling and the database is closed, so nothing is read or written.
 @MainActor
 final class ClipboardHistory {
     private(set) var list = ClipHistoryList()
     var items: [ClipItem] { list.items }
     private(set) var paused = false
     private(set) var ignoreNext = false
+    /// What the clipboard holds now, i.e. what ⌘V pastes, as far as the history knows: the
+    /// item it was recorded or bumped as, or that it isn't in the history (copied while
+    /// recording was off, skipped by an ignore rule, or deleted since).
+    enum Current: Equatable {
+        case empty
+        case item(Int)
+        case notInHistory
+    }
+
+    private var currentState = Current.empty
     /// Something changed that the panel or menu shows.
     var onChange: (() -> Void)?
 
@@ -52,11 +61,12 @@ final class ClipboardHistory {
     }
 
     /// Opens the database, loads the history and starts polling. Whatever is on the clipboard
-    /// now (copied while stopped, perhaps under mac-utils) isn't recorded.
+    /// now (copied while stopped) isn't recorded.
     func start() {
         guard !isRunning else { return }
         open()
         changeCount = NSPasteboard.general.changeCount
+        identifyCurrent()
         restartTimer()
         prune()
         onChange?()
@@ -70,6 +80,7 @@ final class ClipboardHistory {
         store = nil
         list = ClipHistoryList()
         ignoreNext = false
+        currentState = .empty
         onChange?()
     }
 
@@ -115,10 +126,21 @@ final class ClipboardHistory {
 
     // MARK: Capture
 
+    /// What ⌘V pastes now. Catches up with the pasteboard first, so it's right even between
+    /// polls (the menu asks as it opens).
+    var current: Current {
+        guard isRunning else { return .empty }
+        poll()
+        if case let .item(id) = currentState, list.item(id) == nil { return .notInHistory }
+        return currentState
+    }
+
     private func poll() {
         let pb = NSPasteboard.general
         guard pb.changeCount != changeCount else { return }
         changeCount = pb.changeCount
+        // Until a capture below says which item it is.
+        currentState = (pb.pasteboardItems ?? []).isEmpty ? .empty : .notInHistory
         if paused { return }
         if ignoreNext {
             ignoreNext = false
@@ -128,11 +150,19 @@ final class ClipboardHistory {
         capture(pb)
     }
 
-    private func capture(_ pb: NSPasteboard) {
-        let front = NSWorkspace.shared.frontmostApplication
-        if let skip = filter.skip(types: (pb.types ?? []).map(\.rawValue), app: front?.bundleIdentifier) {
-            return skipped(skip)
-        }
+    /// At start: which item, if any, is on the clipboard already. Reads it as a capture
+    /// would, but records nothing.
+    private func identifyCurrent() {
+        let pb = NSPasteboard.general
+        guard !(pb.pasteboardItems ?? []).isEmpty else { return currentState = .empty }
+        let contents = readContents(pb)
+        let found = contents.isEmpty ? nil : list.item(hash: ClipStore.hash(contents))
+        currentState = found.map { .item($0.id) } ?? .notInHistory
+    }
+
+    /// The pasteboard's contents as the history stores them: the storable types the filter
+    /// wants, per pasteboard item.
+    private func readContents(_ pb: NSPasteboard) -> ClipContents {
         var contents: ClipContents = []
         for pbItem in pb.pasteboardItems ?? [] {
             let types = Set(pbItem.types.map(\.rawValue))
@@ -144,12 +174,23 @@ final class ClipboardHistory {
             let kept = filter.keep(reps)
             if !kept.isEmpty { contents.append(kept) }
         }
+        return contents
+    }
+
+    private func capture(_ pb: NSPasteboard) {
+        let front = NSWorkspace.shared.frontmostApplication
+        if let skip = filter.skip(types: (pb.types ?? []).map(\.rawValue), app: front?.bundleIdentifier) {
+            return skipped(skip)
+        }
+        let contents = readContents(pb)
         let text = pb.string(forType: .string)
         if let skip = filter.skip(contents: contents, text: text) { return skipped(skip) }
+
 
         let hash = ClipStore.hash(contents)
         let now = Date()
         if let existing = list.item(hash: hash) {
+            currentState = .item(existing.id)
             bump(existing.id, at: now)
             lastCapture = (now, existing.kind, front?.localizedName)
             return
@@ -164,6 +205,7 @@ final class ClipboardHistory {
             return
         }
         list.add(item)
+        currentState = .item(item.id)
         lastCapture = (now, item.kind, front?.localizedName)
         prune()
         onChange?()
@@ -198,6 +240,7 @@ final class ClipboardHistory {
         guard pb.writeObjects(pbItems) else { return false }
         // Our own write: bump the existing entry instead of recording a duplicate.
         changeCount = pb.changeCount
+        currentState = .item(id)
         bump(id, at: Date())
         return true
     }
@@ -242,16 +285,6 @@ final class ClipboardHistory {
 
     func imageData(_ item: ClipItem) -> Data? {
         try? store?.firstData(item.id, types: [ClipType.png, ClipType.tiff])
-    }
-
-    // MARK: Import
-
-    /// Adds mac-utils' items whose contents aren't here already (`ClipStore.importItems`).
-    func importItems(_ source: [(item: ClipItem, contents: ClipContents)], withoutContents: Int) throws -> ClipStore.ImportReport {
-        guard let store else { throw MacUtilsImport.Failure(description: "the clipboard history isn't running") }
-        let report = try store.importItems(source, withoutContents: withoutContents, into: &list, historySize: settings.historySize)
-        onChange?()
-        return report
     }
 
     // MARK: Persistence

@@ -1,6 +1,6 @@
 import Foundation
 
-// Pure: Foundation only. Ported from mac-utils' MacUtilsCore/Colour.swift.
+// Pure: Foundation only.
 
 /// An 8-bit sRGB colour.
 public struct RGB: Equatable, Hashable, Sendable {

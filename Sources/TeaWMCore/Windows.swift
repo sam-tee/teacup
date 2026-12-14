@@ -60,20 +60,23 @@ extension WMCore {
         // Sticky implies floating: a tiled window can't be in every strip at once.
         w.isFloating = w.isSticky || rules.layout == .float
             || (rules.layout == nil && (!f.isResizable || f.subrole != WindowFacts.standardSubrole))
+        // A new window joins the current workspace. One a sync finds joins the workspace shown
+        // on the display it's on (design 4.6): with one display, the current one.
+        let here = !takeFocus && screens.count > 1 ? (workspace(holding: f.frame) ?? currentWorkspace) : currentWorkspace
+
+        // Home workspace, once per window (3.7). The same-app exception covers native tabs
+        // that arrive as windows and apps you deliberately moved; sticky windows are never homed.
+        var target = here
+        if !w.isSticky, let home = rules.workspace, (1 ... Self.workspaceCount).contains(home),
+           !handled.contains(f.key), !appHasWindow(f, on: here) {
+            target = home
+        }
         if w.isSticky {
             // PiP windows keep the spot their app chose (usually a corner) rather than being
             // centred over your work.
             w.floatFrame = f.frame
-        } else if w.isFloating, let s = screen(for: currentWorkspace) {
+        } else if w.isFloating, let s = screen(for: target) {
             w.floatFrame = centred(f.frame.size, on: s)
-        }
-
-        // Home workspace, once per window (3.7). The same-app exception covers native tabs
-        // that arrive as windows and apps you deliberately moved; sticky windows are never homed.
-        var target = currentWorkspace
-        if !w.isSticky, let home = rules.workspace, (1 ... Self.workspaceCount).contains(home),
-           !handled.contains(f.key), !appHasWindow(f, on: currentWorkspace) {
-            target = home
         }
         handled.insert(f.key)
         windows[f.id] = w
@@ -365,6 +368,9 @@ extension WMCore {
         if on, focus {
             if workspaceOf(o) == currentWorkspace || w.isSticky {
                 setFocus(o, reason: .external)
+            } else if let n = workspaceOf(o), isShown(n) {
+                // On another display: you just made it fullscreen there.
+                focusAnywhere(o, reason: .external)
             } else if let n = workspaceOf(o) {
                 remember(o, on: n, onlyIfNone: false)
             }
@@ -406,8 +412,9 @@ extension WMCore {
         // An unknown ID with the frame of a window of the same app on the current workspace
         // is a background tab coming forward. Compared with the last frame read back, or the
         // one we sent if none was; both are where the tab group really is.
-        let n = currentWorkspace
-        let candidates = ws(n).columns.flatMap(\.windows) + ws(n).floating + sticky
+        let candidates = ([currentWorkspace] + shown.values.filter { $0 != currentWorkspace }.sorted()).flatMap { n in
+            ws(n).columns.flatMap(\.windows) + ws(n).floating
+        } + sticky
         let match = candidates.first { id in
             guard let w = windows[id], w.pid == f.pid, !w.isAway, !w.isFullscreen,
                   let r = w.reportedFrame ?? sent[id] else { return false }
@@ -466,7 +473,7 @@ extension WMCore {
         guard !w.isFullscreen, !w.isAway else { return }
 
         switch locate(o) {
-        case .floating(let n)? where n == currentWorkspace:
+        case .floating(let n)? where isShown(n):
             adoptFloatFrame(o, r)
         case .sticky?:
             adoptFloatFrame(o, r)
@@ -487,8 +494,13 @@ extension WMCore {
 
     private mutating func adoptFloatFrame(_ id: WindowID, _ r: Rect) {
         // A late read-back of the parking move, arriving after switching back: not a place
-        // anyone would drag a window to, so not where it floats.
-        if let s = screen(for: currentWorkspace), r.minX >= s.frame.maxX - config.parkingSliver - 1 { return }
+        // anyone would drag a window to, so not where it floats. With more than one display,
+        // parking spots are on any edge (and a real frame may lie right of this display).
+        if screens.count > 1 {
+            if Displays.isSliverEverywhere(r, in: screens, sliver: config.parkingSliver) { return }
+        } else if let s = screen(for: currentWorkspace), r.minX >= s.frame.maxX - config.parkingSliver - 1 {
+            return
+        }
         // The read-back of our own request (or the user dragging it): remember it, and record
         // it as sent so it isn't pushed back.
         windows[id]?.floatFrame = r

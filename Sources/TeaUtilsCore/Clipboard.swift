@@ -1,9 +1,9 @@
 import Foundation
 
-// Pure: Foundation only. Clipboard history's rules, taken out of mac-utils' ClipboardHistory
-// so they can be tested: what's kept of a copy and what's skipped, how an item is described,
-// ordering, de-duplication, pruning, and the plan for importing mac-utils' history. The
-// pasteboard, the database and the hash (CryptoKit) stay in TeaUtils.
+// Pure: Foundation only. Clipboard history's rules, kept apart from ClipboardHistory so they
+// can be tested: what's kept of a copy and what's skipped, how an item is described,
+// ordering, de-duplication and pruning. The pasteboard, the database and the hash (CryptoKit)
+// stay in TeaUtils.
 
 /// The pasteboard types (UTIs) the history stores, in the order they're read and kept.
 public enum ClipType {
@@ -34,7 +34,7 @@ public struct ClipRep: Equatable, Sendable {
 public typealias ClipContents = [[ClipRep]]
 
 /// One history entry. The pasteboard data itself lives in the database and is read on
-/// demand; this is the light row kept in memory for the list and search. As mac-utils has it.
+/// demand; this is the light row kept in memory for the list, the menu and search.
 public struct ClipItem: Identifiable, Equatable, Sendable {
     public enum Kind: String, Codable, Sendable { case text, image, files, other }
 
@@ -85,7 +85,7 @@ public struct ClipItem: Identifiable, Equatable, Sendable {
     }
 
     /// Files first (named), then text (condensed), then an image (its size), else the first
-    /// type. As mac-utils describes them.
+    /// type.
     public static func describe(_ contents: ClipContents, text: String?,
                                 imageSize: (Data) -> (width: Int, height: Int)?) -> (Kind, String) {
         let all = contents.flatMap { $0 }
@@ -105,14 +105,21 @@ public struct ClipItem: Identifiable, Equatable, Sendable {
         return (.other, all.first?.type ?? "Unknown")
     }
 
+    /// The title cut to `limit` characters, with an ellipsis if it was longer: for the menu,
+    /// which shows a title whole however long.
+    public func shortTitle(_ limit: Int) -> String {
+        guard title.count > limit else { return title }
+        return String(title.prefix(max(limit - 1, 0))).trimmingCharacters(in: .whitespaces) + "…"
+    }
+
     /// What search matches against: the title (the start of the text) first, so fuzzy
     /// matches prefer it, then the source app and the full (truncated) text.
     public var searchText: String { title + "\n" + (appName ?? "") + "\n" + (text ?? "") }
 }
 
 /// The ignore rules (`[clipboard]`'s `ignore_*`, `max_item_mb`, `store_images`,
-/// `store_files`): which copies are skipped, and what's kept of the rest. mac-utils' rules,
-/// in its order: marker types, then the frontmost app, then the representations, then the text.
+/// `store_files`): which copies are skipped, and what's kept of the rest. Checked cheapest
+/// first: marker types, then the frontmost app, then the representations, then the text.
 public struct ClipFilter {
     /// Markers defined by nspasteboard.org; always ignored, whatever the config says.
     public static let alwaysIgnoredTypes = [
@@ -236,6 +243,7 @@ public struct ClipHistoryList: Equatable, Sendable {
     /// The newest unpinned item (`clip last`).
     public var newestUnpinned: ClipItem? { items.filter { !$0.pinned }.max { $0.lastCopied < $1.lastCopied } }
 
+
     public mutating func add(_ item: ClipItem) {
         items.append(item)
         sort()
@@ -304,25 +312,7 @@ public struct ClipHistoryList: Equatable, Sendable {
     }
 }
 
-/// Which of mac-utils' items `clip import-mac-utils` brings over: everything whose contents
-/// aren't in the history already (by hash), each once.
-public struct ClipImportPlan: Equatable, Sendable {
-    /// Indices into the source items, in source order.
-    public var toImport: [Int]
-    /// Items already in the history, or repeated in the source.
-    public var duplicates: Int
-
-    public init(sourceHashes: [String], existing: Set<String>) {
-        var seen = existing
-        toImport = []
-        duplicates = 0
-        for (i, h) in sourceHashes.enumerated() {
-            if seen.insert(h).inserted { toImport.append(i) } else { duplicates += 1 }
-        }
-    }
-}
-
-/// `clip list`'s output, as mac-utils prints it.
+/// `clip list`'s output.
 public enum ClipListing {
     /// `ID<tab>📌<tab>title`, one item per line.
     public static func text(_ items: [ClipItem]) -> String {

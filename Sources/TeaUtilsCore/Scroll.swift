@@ -1,6 +1,6 @@
 import Foundation
 
-// Pure: Foundation only. Ported from mac-utils' MacUtilsCore/Scroll.swift.
+// Pure: Foundation only.
 
 /// Where a scroll event came from, guessed from its phase fields.
 public enum ScrollSource: Equatable, Sendable {

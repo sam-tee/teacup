@@ -28,6 +28,11 @@ public struct WMCore: Sendable {
     var windows: [WindowID: ManagedWindow] = [:]
     /// Index 0 is workspace 1.
     var workspaces: [Workspace]
+    /// The workspace each display shows, by `Screen.key` (design 4.6). Every connected display
+    /// shows one, the current workspace is one of them, and the rest are hidden and parked.
+    var shown: [String: Int] = [:]
+    /// Counts `show` calls, for `Workspace.lastShown`.
+    var showCount = 0
     /// Sticky windows (always floating), bottom to top. On every workspace (3.6).
     var sticky: [WindowID] = []
     var handled: Set<WindowKey> = []
@@ -86,18 +91,21 @@ public struct WMCore: Sendable {
     }
 
     /// - Parameters:
-    ///   - screens: the displays; workspaces all start on the first (single monitor for now,
-    ///     but each workspace records its screen so step 5 can spread them out).
+    ///   - screens: the displays, the main one first. Workspace 1 starts on the main display,
+    ///     and each other display shows the lowest-numbered workspace pinned to it, else the
+    ///     lowest one not yet shown and not pinned elsewhere (design 4.6).
     ///   - snapshot: the saved layout. Applied by the first `syncWindows`, which says which
     ///     of its windows still exist.
     public init(config: WMConfig = WMConfig(), screens: [Screen], snapshot: WMSnapshot? = nil) {
         self.config = config
         self.screens = screens
-        let screen = screens.first?.id ?? 0
-        workspaces = (1 ... Self.workspaceCount).map { Workspace(number: $0, screen: screen) }
+        let main = screens.first?.key ?? ""
+        workspaces = (1 ... Self.workspaceCount).map { Workspace(number: $0, display: main) }
         pendingRestore = snapshot
         lastSaved = WMSnapshot(version: WMSnapshot.currentVersion, current: 1, previous: nil,
                                workspaces: [], sticky: [], handled: [])
+        placeWorkspaces()
+        repairShown()
         lastSaved = self.snapshot()
     }
 
@@ -113,7 +121,7 @@ public struct WMCore: Sendable {
             switch input {
             case .syncWindows: break
             case .screensChanged(let s): screensChanged(s); return []
-            case .configChanged(let c): config = c; return []
+            case .configChanged(let c): configChanged(c); return []
             default: return []
             }
         }
@@ -147,7 +155,7 @@ public struct WMCore: Sendable {
         case .tick: tick(time)
         case .screensChanged(let s): screensChanged(s)
         case .configChanged(let c):
-            config = c
+            configChanged(c)
             if !c.focusFollowsMouse { hover = nil }
         case .reapply: sent = [:]
         case .command(let c): run(c, time: time)
@@ -226,6 +234,12 @@ public struct WMCore: Sendable {
                 }
             } else {
                 effects.append(.clearFocus)
+                // An empty workspace on another display: the pointer goes there, so the next
+                // nudge of the mouse doesn't hover focus back to where you were.
+                if config.mouseFollowsFocus != .off, reason == .command, let s = screen(for: currentWorkspace),
+                   screen(for: workspaceBefore)?.key != s.key {
+                    warp = .warpPointerToDisplay(s.id, frame: s.frame, onlyIfOutside: config.mouseFollowsFocus == .lazy)
+                }
             }
             if reason != .hover { hover = nil }
         } else if step.followFocused, config.mouseFollowsFocus != .off, let f = focusAfter,
@@ -288,6 +302,17 @@ public struct WMCore: Sendable {
 
     func ws(_ n: Int) -> Workspace { workspaces[n - 1] }
 
+    /// A reload: pins that changed move their workspaces (with one display, nothing moves).
+    mutating func configChanged(_ c: WMConfig) {
+        let pinsChanged = c.pins != config.pins
+        config = c
+        guard pinsChanged else { return }
+        let before = workspaceScreens()
+        placeWorkspaces()
+        repairShown()
+        relocateMoved(before, oldScreens: screens)
+    }
+
     mutating func withWorkspace<T>(_ n: Int, _ body: (inout Workspace) -> T) -> T {
         body(&workspaces[n - 1])
     }
@@ -345,8 +370,15 @@ public struct WMCore: Sendable {
 
     // MARK: - Switching workspaces
 
+    /// A workspace shown on another display stays there and focus moves to it. A hidden one
+    /// is shown on the focused display, or on its pinned display (design 4.6).
     mutating func switchTo(_ n: Int, reason: FocusReason) {
         guard n != currentWorkspace, (1 ... Self.workspaceCount).contains(n) else { return }
+        if !isShown(n), let here = pinnedDisplay(n) ?? screen(for: currentWorkspace) {
+            let before = workspaceScreens()
+            show(n, on: here.key)
+            relocateMoved(before, oldScreens: screens)
+        }
         previousWorkspace = currentWorkspace
         currentWorkspace = n
         step.reason = reason

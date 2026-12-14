@@ -2,7 +2,7 @@ import AppKit
 import TeaUtilsCore
 
 /// A small transient message near the pointer: why a paste didn't happen, or the colour
-/// picker's "Copied #RRGGBB" with a swatch of it. From mac-utils' colour picker.
+/// picker's "Copied #RRGGBB" with a swatch of it.
 @MainActor
 enum Toast {
     private static var window: NSWindow?

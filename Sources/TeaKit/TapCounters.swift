@@ -1,7 +1,7 @@
 import Foundation
 import os
 
-/// Health counters for an event tap, for `status`. Adapted from mac-utils. Public so a module
+/// Health counters for an event tap, for `status`. Public so a module
 /// with its own tap (Caps Lock, the keyboard cleaner) reports it the same way.
 ///
 /// Written from the tap's callback (a few stores under an unfair lock: no allocation, no

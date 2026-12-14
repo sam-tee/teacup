@@ -116,6 +116,10 @@ public enum Effect: Equatable, Sendable {
     /// `onlyIfOutside` (`lazy`), skip it when the pointer is already inside. After warping,
     /// send `pointerWarped`.
     case warpPointer(WindowID, frame: Rect, reason: FocusReason, onlyIfOutside: Bool)
+    /// A command focused an empty workspace on another display: move the pointer to the
+    /// centre of `frame` (that display), unless `onlyIfOutside` and it's already on it. Then
+    /// send `pointerWarped`. Never sent with one display.
+    case warpPointerToDisplay(ScreenID, frame: Rect, onlyIfOutside: Bool)
     /// Send `tick` at this time (hover delay). A later request replaces an earlier one.
     case requestTick(at: TimeInterval)
     /// The persisted layout changed; write it (4.9). Debounce writes: scrolling saves too.
@@ -168,7 +172,10 @@ public struct WindowInfo: Codable, Equatable, Sendable {
 
 public struct WorkspaceInfo: Codable, Equatable, Sendable {
     public var number: Int
+    /// The display it's on (shown, or parked there while hidden).
     public var screen: ScreenID
+    /// Shown on its display (design 4.6). With one display, only the current workspace is.
+    public var isVisible: Bool
     public var isCurrent: Bool
     public var isPrevious: Bool
     public var focusedWindow: WindowID?
@@ -177,6 +184,26 @@ public struct WorkspaceInfo: Codable, Equatable, Sendable {
     public var floating: [WindowID]
     public var minimised: [WindowID]
     public var windowCount: Int
+}
+
+/// One display, for `tw wm displays` and `status` (design 4.6).
+public struct DisplayInfo: Codable, Equatable, Sendable {
+    public var id: ScreenID
+    /// What `[wm.pins]` takes, besides `main`, `built-in` and `external`.
+    public var uuid: String?
+    public var name: String
+    public var isMain: Bool
+    public var isBuiltIn: Bool
+    /// The current workspace is on it.
+    public var isFocused: Bool
+    public var frame: Rect
+    public var visibleFrame: Rect
+    /// The workspace it shows.
+    public var workspace: Int?
+    /// Every workspace on it, shown or hidden.
+    public var workspaces: [Int]
+    /// Workspaces pinned to it.
+    public var pinned: [Int]
 }
 
 // MARK: - Persistence (4.9)
@@ -217,6 +244,14 @@ public struct WorkspaceSnapshot: Codable, Equatable, Sendable {
     public var focusHistory: [WindowKey]
     public var floating: [FloatingSnapshot]
     public var minimised: [AwaySnapshot]
+    /// The display it's on (`Screen.key`), and whether it's shown there. Saved only with more
+    /// than one display, so a one-display layout file reads as before.
+    public var display: String?
+    public var shown: Bool?
+    /// The display it goes back to when that is plugged in again, if it was unplugged, and
+    /// whether that display was showing it then (only saved when it was).
+    public var returnTo: String?
+    public var returnShown: Bool?
 }
 
 /// The saved layout, `wm-layout.json`. Arrays, not dictionaries, so the JSON is stable.

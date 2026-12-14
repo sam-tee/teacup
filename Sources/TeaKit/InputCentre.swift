@@ -30,7 +30,7 @@ import os
 /// Rules the tap keeps, because it sits in front of every app:
 ///  * **Swallow only teacup's own keys.** Spike 1 found that a session tap that swallows an
 ///    event stops it before Carbon hotkeys are matched, so anything else it held back would
-///    silently break other apps' hotkeys (mac-utils' launchers among them). A key event is
+///    silently break other apps' hotkeys (launchers among them). A key event is
 ///    swallowed only if its keyDown matched a registered binding; that keyDown's keyUp goes
 ///    with it. Everything else, flagsChanged included, passes through, and untouched apart
 ///    from the scroll events a scroll rewriter flips.
@@ -459,7 +459,7 @@ public final class InputCentre {
         pollTimer = t
     }
 
-    // MARK: Self-healing (as mac-utils' ScrollReverser)
+    // MARK: Self-healing
 
     /// The HID system can invalidate taps over sleep; revive it, or rebuild it if it's gone.
     private func observeWake() {
@@ -585,8 +585,8 @@ final class TapShared: @unchecked Sendable {
     func update(_ body: (inout Snapshot) -> Void) { lock.withLock { body(&$0) } }
 }
 
-/// The event tap plus the thread whose run loop delivers its events. Adapted from mac-utils'
-/// ScrollReverser: the run loop is its own, so typing never waits behind the main thread.
+/// The event tap plus the thread whose run loop delivers its events. The run loop is its own,
+/// so typing never waits behind the main thread.
 private final class InputTap: @unchecked Sendable {
     struct Callbacks {
         let fire: @Sendable (Binding) -> Void
@@ -794,7 +794,7 @@ private final class MoveThrottle: @unchecked Sendable {
 }
 
 private extension CGEvent {
-    /// Flips one scroll axis, as mac-utils' ScrollReverser does. Read everything first, then
+    /// Flips one scroll axis. Read everything first, then
     /// write the line delta before the others: setting it makes macOS recompute the
     /// fixed-point and point deltas, so writing those last keeps the original (smooth) values
     /// instead of the recomputed ones.

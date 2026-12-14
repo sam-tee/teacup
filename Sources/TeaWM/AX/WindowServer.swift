@@ -7,7 +7,7 @@ import TeaWMCore
 /// Each call costs a millisecond or two, so they're made on demand, never per mouse move.
 enum WindowServer {
     /// Every window ID that exists, on any Space. Background tabs die without an AX
-    /// notification (wm-core.md 8.6); this is how their deaths are noticed.
+    /// notification (wm-core 8.6); this is how their deaths are noticed.
     static func liveWindowIDs() -> Set<WindowID> {
         guard let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else { return [] }
         return Set(list.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value })
@@ -30,11 +30,14 @@ enum WindowServer {
     ///  * fully transparent windows;
     ///  * above-normal windows the size of a whole display. Notification Center shows its
     ///    banners in one (layer 21, 1680×1050 in the live test), which blocked hover and
-    ///    clicks everywhere while a banner was up.
-    static func topWindow(at p: Point, displays: [Rect]) -> (id: WindowID, pid: pid_t)? {
+    ///    clicks everywhere while a banner was up;
+    ///  * `ignoring`: teacup's own overlays that take no clicks (the swipe preview). Not
+    ///    every window of teacup's: its menus and the clipboard popup must still block hover.
+    static func topWindow(at p: Point, displays: [Rect], ignoring: Set<WindowID> = []) -> (id: WindowID, pid: pid_t)? {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] else { return nil }
         for w in list {
+            if !ignoring.isEmpty, let id = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value, ignoring.contains(id) { continue }
             // The pointer itself is a window, always right at the point asked about.
             if let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue, layer >= cursorLevel { continue }
             if let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, alpha <= 0.01 { continue }
@@ -68,7 +71,15 @@ enum Screens {
         }
         return NSScreen.screens.map { s in
             let id = (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
-            return Screen(id: id, frame: flip(s.frame), visibleFrame: flip(s.visibleFrame))
+            return Screen(id: id, frame: flip(s.frame), visibleFrame: flip(s.visibleFrame), uuid: uuid(id),
+                          name: s.localizedName, isBuiltIn: CGDisplayIsBuiltin(id) != 0)
         }
+    }
+
+    /// The display's UUID, which stays the same across reconnects and reboots while its ID may
+    /// not (design 4.6): how workspaces find their way back, and what `[wm.pins]` names.
+    static func uuid(_ id: CGDirectDisplayID) -> String? {
+        guard let u = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
+        return CFUUIDCreateString(nil, u) as String?
     }
 }

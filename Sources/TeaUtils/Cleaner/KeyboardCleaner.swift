@@ -3,7 +3,7 @@ import ApplicationServices
 import TeaKit
 import TeaUtilsCore
 
-/// Keyboard cleaning mode, ported from mac-utils: a HID-level event tap swallows every key,
+/// Keyboard cleaning mode: a HID-level event tap swallows every key,
 /// modifier and media/brightness key until both ⌘ keys are held for `exit_hold` seconds, the
 /// timeout expires, or the on-screen Unlock button is clicked (the mouse keeps working).
 ///
@@ -187,7 +187,7 @@ private func cleanerTapCallback(proxy: CGEventTapProxy, type: CGEventType, event
     return MainActor.assumeIsolated { cleaner.handle(type, event) }
 }
 
-/// mac-utils' overlay, in AppKit (no SwiftUI, design 1): a dimmed screen with what to do, the
+/// The overlay, in AppKit (no SwiftUI, design 1): a dimmed screen with what to do, the
 /// both-⌘ progress, the countdown and an Unlock button.
 private final class CleanerOverlayView: NSView {
     private let progress = NSProgressIndicator()

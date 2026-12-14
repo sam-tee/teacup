@@ -1,7 +1,6 @@
 import TeaUtilsCore
 import Testing
 
-/// mac-utils' `ColourTests`, ported.
 @Suite struct ColourTests {
     @Test func formats() {
         let c = RGB(r: 255, g: 128, b: 0)

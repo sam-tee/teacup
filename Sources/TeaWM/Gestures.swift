@@ -41,6 +41,11 @@ public struct GestureMapper {
         swipes.feed(g).map(command(for:))
     }
 
+    /// The swipe in progress at `time`, for the preview; nil once it's over.
+    public func swipeProgress(at time: TimeInterval) -> SwipeProgress? {
+        swipes.progress(at: time)
+    }
+
     /// `super` + scroll: one notch of a wheel, or one scroll gesture, is one step. Horizontal
     /// moves focus, vertical switches workspace, in the same sense as swipes (content moving
     /// left, as fingers moving left under natural scrolling, focuses right).

@@ -1,8 +1,8 @@
 import Darwin
 
 /// The names of the processes running now, for the checks that keep a module off while
-/// something that would fight it runs: another window manager, or mac-utils next to the
-/// utilities. One pass over the process list: a fraction of a millisecond.
+/// something that would fight it runs, such as another window manager. One pass over the
+/// process list: a fraction of a millisecond.
 public enum RunningProcesses {
     /// Each process's name (`proc_name`: the executable's, up to 32 bytes), this one left out.
     public static func names() -> Set<String> {

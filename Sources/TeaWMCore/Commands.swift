@@ -26,6 +26,9 @@ extension WMCore {
             if let n = neighbourWorkspace(-1) { switchTo(n, reason: .command) }
         case .focusWindow(let id): focusWindow(id)
         case .toggleSticky: toggleSticky()
+        case .focusDisplay(let d): focusDisplay(d)
+        case .moveToDisplay(let d): moveToDisplay(d)
+        case .moveWorkspaceToDisplay(let d): moveWorkspaceToDisplay(d)
         }
     }
 
@@ -195,15 +198,19 @@ extension WMCore {
     // MARK: - Workspaces (3.5)
 
     /// Next or previous by number, skipping empty ones and stopping at the ends unless
-    /// configured otherwise (4.2).
+    /// configured otherwise (4.2). With more than one display, also skipping those shown on
+    /// or pinned to another display: next and previous stay on the focused display (4.6).
     func neighbourWorkspace(_ delta: Int) -> Int? {
         var n = currentWorkspace
+        let here = screen(for: currentWorkspace)?.key
         for _ in 1 ..< Self.workspaceCount {
             n += delta
             if n > Self.workspaceCount || n < 1 {
                 guard config.wrap else { return nil }
                 n = n < 1 ? Self.workspaceCount : 1
             }
+            if isShown(n) { continue }
+            if let pin = pinnedDisplay(n), pin.key != here { continue }
             if !config.skipEmpty || !ws(n).isEmpty { return n }
         }
         return nil
@@ -235,6 +242,11 @@ extension WMCore {
             switchTo(target, reason: .command)
         } else {
             refocus(after: n, near: near)
+        }
+        // A floating window going to a workspace on another display goes there too.
+        if screens.count > 1, case .floating(let m)? = locate(f), let from = screen(for: n), let to = screen(for: m),
+           let frame = windows[f]?.floatFrame, Displays.holder(of: frame, in: screens)?.key != to.key {
+            carryFloat(f, from: from, to: to, oldScreens: screens)
         }
     }
 

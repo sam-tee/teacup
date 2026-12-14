@@ -2,7 +2,7 @@ import Foundation
 
 // Pure: Foundation only, so `config check` and the tests run without AppKit.
 
-/// A small TOML subset parser, adapted from mac-utils: tables, arrays of tables, dotted keys,
+/// A small TOML subset parser: tables, arrays of tables, dotted keys,
 /// basic and literal strings (multi-line too), integers, floats, booleans, arrays and inline
 /// tables. Enough for a config file. Dates are refused with a clear error rather than misread.
 public enum TOMLValue: Equatable, Sendable {

@@ -3,8 +3,8 @@ import TeaKit
 import TeaUtilsCore
 
 /// `[caps_lock]`: Caps Lock tap-hold, as `config.section("caps_lock", as: CapsLockSettings.self)`
-/// returns it. Key names and defaults are mac-utils', except `hold`, which defaults to `super`
-/// (mac-utils' `ctrl-cmd-opt` is the built-in `super`).
+/// returns it. `hold` defaults to `super` (built in as `ctrl-cmd-opt`), so a held Caps Lock
+/// reaches the window manager's bindings.
 public struct CapsLockSettings: Equatable, Sendable {
     /// Off by default: it remaps Caps Lock on every keyboard while the app runs.
     public var enabled = false
@@ -44,8 +44,7 @@ public struct CapsLockSettings: Equatable, Sendable {
     """
 }
 
-/// `[scroll]`: reverse mouse scroll. mac-utils kept this as a menu switch remembered in its
-/// state file, on unless switched off; here the config says it and the menu's switch
+/// `[scroll]`: reverse mouse scroll. The config says whether it's on; the menu's switch
 /// overrides it until the app quits.
 public struct ScrollSettings: Equatable, Sendable {
     /// Mouse wheels scroll the opposite way to macOS's Natural scrolling setting; trackpads
@@ -73,14 +72,14 @@ public struct ScrollSettings: Equatable, Sendable {
     """
 }
 
-/// `[cleaner]`: the keyboard cleaner, as mac-utils has it, plus `hotkey` (mac-utils'
-/// `[hotkeys] cleaner`).
+/// `[cleaner]`: the keyboard cleaner: how long it locks the keyboard, how long to hold both ⌘
+/// keys to unlock, and a `hotkey` to start it.
 public struct CleanerSettings: Equatable, Sendable {
     /// Seconds before the keyboard unlocks on its own.
     public var timeout = 60.0
     /// Seconds both ⌘ keys must be held to unlock.
     public var exitHold = 2.0
-    /// Starts cleaning; none by default, as in mac-utils.
+    /// Starts cleaning; none by default, since a stray press locks the keyboard.
     public var hotkey: KeyCombo?
 
     public static let hotkeyID = "cleaner.hotkey"
@@ -108,10 +107,9 @@ public struct CleanerSettings: Equatable, Sendable {
     """
 }
 
-/// `[clipboard]`: clipboard history. Key names and defaults are mac-utils', plus `enabled`,
-/// and `hotkey`, which was mac-utils' `[hotkeys] clipboard`: TeaKit has no `[hotkeys]`
-/// section (each module keeps its bindings in its own section, as `[wm.bindings]` does), so
-/// the colour picker's is `[colour] hotkey` in the same way.
+/// `[clipboard]`: clipboard history. Its `hotkey` lives here rather than in a `[hotkeys]`
+/// section: TeaKit has none (each module keeps its bindings in its own section, as
+/// `[wm.bindings]` does), so the colour picker's is `[colour] hotkey` in the same way.
 public struct ClipboardSettings: Equatable, Sendable {
     /// Record copies and take the hotkey. Off, nothing is polled or written.
     public var enabled = true
@@ -180,8 +178,8 @@ public struct ClipboardSettings: Equatable, Sendable {
 
     static let defaultsTOML = """
     [clipboard]
-    # Clipboard history (Accessibility, for the hotkey and for pasting). Stays off while
-    # mac-utils runs. Stored in $XDG_DATA_HOME/teacup/clipboard/history.sqlite.
+    # Clipboard history (Accessibility, for the hotkey and for pasting). Stored in
+    # $XDG_DATA_HOME/teacup/clipboard/history.sqlite.
     enabled = true
     hotkey = "ctrl-shift-v"         # opens the history popup; "" for none
     history_size = 200              # unpinned items kept
@@ -205,12 +203,12 @@ public struct ClipboardSettings: Equatable, Sendable {
     """
 }
 
-/// `[colour]`: the colour picker. `format` is mac-utils'; `hotkey` was its `[hotkeys] colour`,
-/// with the same default, `ctrl-cmd-p`: `super-p` when `super` is ⌃⌘, as in your setup, and
-/// on no key the window manager binds by default whatever `super` is.
+/// `[colour]`: the colour picker. `format` is what `colour` prints; `hotkey` defaults to
+/// `ctrl-cmd-p`: `super-p` when `super` is ⌃⌘, as in your setup, and on no key the window
+/// manager binds by default whatever `super` is.
 public struct ColourSettings: Equatable, Sendable {
     /// What `colour` prints, and copies, when `--format` isn't given. The menu and the hotkey
-    /// always copy hex, as in mac-utils.
+    /// always copy hex, the form most often pasted.
     public var format = ColourFormat.hex
     /// Opens (or closes) the picker; nil for none.
     public var hotkey: KeyCombo? = ColourSettings.defaultHotkey
@@ -240,16 +238,16 @@ public struct ColourSettings: Equatable, Sendable {
     static let defaultsTOML = """
     [colour]
     # The colour picker (Screen Recording, never asked for: add the app in System Settings ›
-    # Privacy & Security › Screen & System Audio Recording). Stays off while mac-utils runs.
+    # Privacy & Security › Screen & System Audio Recording).
     format = "hex"                  # what `colour` prints: hex, rgb, hsl or json (the menu and hotkey copy hex)
     hotkey = "ctrl-cmd-p"           # opens the picker (super-p with super = ctrl-cmd); "" for none
 
     """
 }
 
-/// `[suspend]`: keeping the Mac awake, as mac-utils' `[suspend]`, plus `hotkey` (mac-utils'
-/// `[hotkeys] suspend`, none by default). It's off at every start, as it was in mac-utils:
-/// only the menu, the CLI and the hotkey switch it on.
+/// `[suspend]`: keeping the Mac awake, and a `hotkey` to switch it (none by default). It's
+/// off at every start, so a forgotten switch never keeps the Mac up for good: only the menu,
+/// the CLI and the hotkey switch it on.
 public struct SuspendSettings: Equatable, Sendable {
     /// Keep the display awake too, not only the system.
     public var preventDisplaySleep = true

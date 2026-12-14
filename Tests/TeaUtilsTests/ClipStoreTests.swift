@@ -65,23 +65,10 @@ private func posixMode(_ url: URL) throws -> Int {
     try #require(FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int)
 }
 
-/// Each file's bytes, by name, for "nothing changed" checks.
-private func snapshot(_ dir: URL) throws -> [String: Data] {
-    let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
-    return try Dictionary(uniqueKeysWithValues: names.map { ($0, try Data(contentsOf: dir.appending(path: $0))) })
-}
-
-private func importing(_ store: ClipStore, _ source: [(item: ClipItem, contents: ClipContents)], into list: ClipHistoryList,
-                       keeping n: Int) throws -> (ClipStore.ImportReport, ClipHistoryList) {
-    var l = list
-    let report = try store.importItems(source, withoutContents: 0, into: &l, historySize: n)
-    return (report, l)
-}
-
 @Suite struct ClipStoreTests {
-    /// mac-utils' algorithm, byte for byte (checked against every hash in a real mac-utils
-    /// history, and against this vector computed independently).
-    @Test func hashIsMacUtils() {
+    /// The stored hashes depend on it, so it must never change: pinned to a vector computed
+    /// independently.
+    @Test func hashIsStable() {
         let contents: ClipContents = [
             [ClipRep(type: ClipType.string, data: Data("hello".utf8)), ClipRep(type: ClipType.html, data: Data("<b>hello</b>".utf8))],
             [ClipRep(type: ClipType.png, data: Data([0, 1, 2]))],
@@ -138,7 +125,7 @@ private func importing(_ store: ClipStore, _ source: [(item: ClipItem, contents:
         #expect(try store.contents(id).isEmpty) // gone with the item
     }
 
-    /// Closing (as when mac-utils starts and the history stops) folds the log into the main
+    /// Closing (as when the history is switched off) folds the log into the main
     /// file. macOS's SQLite keeps the `-wal` and `-shm` files (persistent WAL), but the log is
     /// emptied: everything is in the main file.
     @Test func closingCheckpointsIntoTheMainFile() throws {
@@ -164,98 +151,5 @@ private func importing(_ store: ClipStore, _ source: [(item: ClipItem, contents:
         _ = try store.insert(newItem(text("a"), title: "a"), contents: text("a"))
         #expect(throws: SQLiteDB.Error.self) { try store.insert(newItem(text("a"), title: "a"), contents: text("a")) }
         #expect(try store.loadItems().count == 1)
-    }
-}
-
-/// A database as mac-utils leaves it: its schema, WAL mode, and a connection still open, so
-/// the `-wal` and `-shm` files exist and hold rows not yet in the main file.
-private final class FakeMacUtils {
-    let dir: URL
-    let url: URL
-    let db: SQLiteDB
-
-    init() throws {
-        dir = try scratchDirectory()
-        url = dir.appending(path: "history.sqlite")
-        db = try SQLiteDB(path: url.path)
-        try db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; PRAGMA foreign_keys = ON;")
-        try db.exec(ClipStore.schema)
-    }
-
-    deinit { try? FileManager.default.removeItem(at: dir) }
-
-    /// Inserts with mac-utils' own ids.
-    func add(_ id: Int, _ contents: ClipContents, title: String, at offset: TimeInterval, pinned: Bool = false, kind: String = "text") throws {
-        try db.run("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                   [.int(Int64(id)), .text(kind), .text(title), .text(title), .text(ClipStore.hash(contents)),
-                    .real(t0.timeIntervalSince1970 + offset), .real(t0.timeIntervalSince1970 + offset + 1),
-                    .int(2), .bool(pinned), .text("com.example"), .text("Example")])
-        for (i, reps) in contents.enumerated() {
-            for (j, r) in reps.enumerated() {
-                try db.run("INSERT INTO contents VALUES (?, ?, ?, ?, ?)",
-                           [.int(Int64(id)), .int(Int64(i)), .int(Int64(j)), .text(r.type), .blob(r.data)])
-            }
-        }
-    }
-}
-
-@Suite struct MacUtilsImportTests {
-    @Test func readsACopyAndLeavesTheOriginalAlone() throws {
-        let mu = try FakeMacUtils()
-        try mu.add(10, text("old"), title: "old", at: 0)
-        try mu.add(11, [[ClipRep(type: ClipType.png, data: Data([1, 2, 3]))]], title: "Image 1×1", at: 10, pinned: true, kind: "image")
-        try mu.add(12, text("new"), title: "new", at: 20)
-        try mu.db.run("INSERT INTO items (id, kind, title, hash, first_copied, last_copied) VALUES (13, 'text', 'empty', 'e', 0, 0)")
-        #expect(FileManager.default.fileExists(atPath: mu.url.path + "-wal"))
-        #expect(FileManager.default.fileExists(atPath: mu.url.path + "-shm"))
-        let before = try snapshot(mu.dir)
-
-        let read = try MacUtilsImport.read(mu.url)
-
-        #expect(try snapshot(mu.dir) == before) // same files, same bytes
-        #expect(read.withoutContents == 1)
-        #expect(read.items.map(\.item.title) == ["old", "Image 1×1", "new"]) // oldest first, from the WAL too
-        let image = read.items[1]
-        #expect(image.item.kind == .image && image.item.pinned && image.item.copies == 2)
-        #expect(image.contents == [[ClipRep(type: ClipType.png, data: Data([1, 2, 3]))]])
-        #expect(image.item.lastCopied == t0.addingTimeInterval(11))
-    }
-
-    @Test func refusesWhatIsntAHistory() throws {
-        let dir = try scratchDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        #expect(throws: MacUtilsImport.Failure.self) { try MacUtilsImport.read(dir.appending(path: "none.sqlite")) }
-        let other = dir.appending(path: "other.sqlite")
-        try SQLiteDB(path: other.path).exec("CREATE TABLE t (x)")
-        #expect(throws: MacUtilsImport.Failure.self) { try MacUtilsImport.read(other) }
-    }
-
-    @Test func importsSkipsDuplicatesAndPrunes() throws {
-        let mu = try FakeMacUtils()
-        try mu.add(1, text("a"), title: "a", at: 0)
-        try mu.add(2, text("b"), title: "b", at: 10, pinned: true)
-        try mu.add(3, text("c"), title: "c", at: 20)
-        try mu.add(4, text("d"), title: "d", at: 30)
-        let source = try MacUtilsImport.read(mu.url).items
-
-        let store = try ClipStore(inMemory: ())
-        var here = newItem(text("c"), title: "c, already here", at: 100)
-        here.id = try store.insert(here, contents: text("c"))
-        let list = ClipHistoryList(try store.loadItems())
-
-        // history_size 2: "c" (here, newest) and "d" stay; "a" is pruned; pinned "b" stays.
-        let (report, after) = try importing(store, source, into: list, keeping: 2)
-        #expect(report == ClipStore.ImportReport(found: 4, imported: 3, pinned: 1, duplicates: 1, withoutContents: 0, pruned: 1))
-        #expect(after.items.map(\.title) == ["b", "c, already here", "d"])
-        let stored = try store.loadItems()
-        #expect(Set(stored.map(\.title)) == ["b", "c, already here", "d"])
-        let d = try #require(stored.first { $0.title == "d" })
-        #expect(try store.contents(d.id) == text("d"))
-        #expect(d.copies == 2 && d.firstCopied == t0.addingTimeInterval(30))
-
-        // Again: only the pruned "a" is new, and it's pruned again.
-        let (twice, again) = try importing(store, source, into: after, keeping: 2)
-        #expect(twice.imported == 1 && twice.duplicates == 3 && twice.pruned == 1)
-        #expect(again == after)
     }
 }

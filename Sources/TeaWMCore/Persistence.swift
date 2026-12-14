@@ -14,6 +14,8 @@ extension WMCore {
     /// The layout as saved: workspaces, columns, widths, floating frames, focus and the
     /// handled-window set. `handle` emits it in a `save` effect whenever it changes.
     public func snapshot() -> WMSnapshot {
+        // Displays only matter with more than one: a one-display file reads as before.
+        let several = screens.count > 1
         let spaces = workspaces.map { w in
             WorkspaceSnapshot(
                 number: w.number,
@@ -26,7 +28,11 @@ extension WMCore {
                 minimised: w.away.map {
                     AwaySnapshot(window: ref($0.id), column: $0.column, width: $0.width,
                                  wasFloating: $0.wasFloating, frame: windows[$0.id]?.floatFrame)
-                }
+                },
+                display: several ? w.display : nil,
+                shown: several && isShown(w.number) ? true : nil,
+                returnTo: w.returnTo,
+                returnShown: w.returnTo != nil && w.returnShown ? true : nil
             )
         }
         return WMSnapshot(version: WMSnapshot.currentVersion, current: currentWorkspace, previous: previousWorkspace,
@@ -158,8 +164,35 @@ extension WMCore {
         for id in windows.keys where locate(id) == nil { windows[id] = nil }
         if (1 ... Self.workspaceCount).contains(snap.current) { currentWorkspace = snap.current }
         previousWorkspace = snap.previous.flatMap { (1 ... Self.workspaceCount).contains($0) ? $0 : nil }
+        restoreDisplays(snap)
         handled = Set(snap.handled)
         for id in windows.keys { if let k = windows[id]?.key { handled.insert(k) } }
+    }
+
+    /// Which display each workspace was on and showed, and where unplugged ones go back
+    /// to. A display that isn't connected now counts as unplugged (design 4.6). Starts again
+    /// from everything on the main display, so the guess made before the restore (which
+    /// workspace a second display shows) doesn't stand in for what was saved.
+    mutating func restoreDisplays(_ snap: WMSnapshot) {
+        let main = screens.first?.key ?? ""
+        for i in workspaces.indices {
+            workspaces[i].display = main
+            workspaces[i].lastShown = 0
+        }
+        shown = [:]
+        for s in snap.workspaces where (1 ... Self.workspaceCount).contains(s.number) {
+            if let d = s.display {
+                workspaces[s.number - 1].display = d
+                // A display that isn't connected is remembered as showing it, as at an unplug.
+                if s.shown == true { shown[d] = s.number }
+            }
+            if let r = s.returnTo {
+                workspaces[s.number - 1].returnTo = r
+                workspaces[s.number - 1].returnShown = s.returnShown == true
+            }
+        }
+        placeWorkspaces()
+        repairShown()
     }
 
     // MARK: - Rescue
@@ -174,9 +207,12 @@ extension WMCore {
             guard let s = screen(for: w.number) else { continue }
             for (id, r) in arrange(w.number) { out[id] = r.clamped(into: s.visibleFrame).rounded() }
         }
-        if let s = screen(for: currentWorkspace) {
+        if let current = screen(for: currentWorkspace) {
             for id in sticky where !(windows[id]?.isAway ?? true) {
-                out[id] = floatFrame(id, on: s).clamped(into: s.visibleFrame).rounded()
+                // Onto the display it's on.
+                let f = floatFrame(id, on: current)
+                let s = Displays.holder(of: f, in: screens) ?? current
+                out[id] = f.clamped(into: s.visibleFrame).rounded()
             }
         }
         return out
@@ -222,7 +258,8 @@ extension WMCore {
 
     public func workspaceList() -> [WorkspaceInfo] {
         workspaces.map { w in
-            WorkspaceInfo(number: w.number, screen: w.screen, isCurrent: w.number == currentWorkspace,
+            WorkspaceInfo(number: w.number, screen: screen(for: w.number)?.id ?? 0, isVisible: isShown(w.number),
+                          isCurrent: w.number == currentWorkspace,
                           isPrevious: w.number == previousWorkspace,
                           focusedWindow: focusedWindow(on: w.number),
                           columns: w.columns.map(\.windows), floating: w.floating, minimised: w.away.map(\.id),

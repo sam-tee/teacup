@@ -5,7 +5,7 @@ import TeaWMCore
 
 /// What an app's worker saw, in the order it saw it. Delivered to the host on the main queue,
 /// the same FIFO the input tap's clicks use, so a click always arrives before the focus
-/// change it causes (wm-core.md 8.4).
+/// change it causes (wm-core 8.4).
 enum AppEvent {
     /// The answer to `start()` (`.start`) or `scan(generation:)`; nil if AX wouldn't answer.
     case scanned(AppScan?, ScanPurpose)

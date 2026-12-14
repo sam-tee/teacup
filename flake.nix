@@ -1,18 +1,13 @@
 {
   description = "teacup: a scrolling tiling window manager and menubar utilities for macOS";
-
-  # Unstable for a current Swift toolchain (6.x) and the macOS 27 SDK.
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs = {
     self,
     nixpkgs,
   }: let
-    # A macOS window manager: deliberately not the usual three systems (design 1).
     systems = ["aarch64-darwin"];
     forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-
-    # The three apps (design 2.4): bundle name, CLI name and the suffix of their flake targets.
     appList = [
       {
         name = "Teacup";
@@ -55,7 +50,7 @@
       {
         inherit all;
         default = app (builtins.head appList);
-        # Throwaway test programs for roadmap step 1 (docs/spikes.md); not part of the apps.
+        # Throwaway test programs for roadmap step 1; not part of the apps.
         spikes = pkgs.callPackage ./spikes/package.nix {};
       }
       // lib.listToAttrs (lib.concatMap (a: [
@@ -99,7 +94,6 @@
       };
     });
 
-    # `nix flake check` builds (and so tests) every app, and lints the scripts.
     checks = forAllSystems (pkgs: let
       p = self.packages.${pkgs.stdenv.hostPlatform.system};
     in {
@@ -111,7 +105,6 @@
       '';
     });
 
-    # nix-darwin: `services.teacup = { enable = true; ... };`
     darwinModules = rec {
       teacup = import ./nix/darwin-module.nix {inherit self;};
       default = teacup;

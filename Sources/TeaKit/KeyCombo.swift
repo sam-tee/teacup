@@ -2,7 +2,7 @@ import Foundation
 
 // Pure: Foundation only, so it is unit-tested and usable from `config check`.
 
-/// A key combination such as `ctrl-cmd-h` or `super-shift-1`, adapted from mac-utils. Key
+/// A key combination such as `ctrl-cmd-h` or `super-shift-1`. Key
 /// codes are macOS virtual key codes (ANSI layout positions, Carbon's `kVK_*`), so a binding
 /// stays on the same physical key whatever the keyboard layout.
 public struct KeyCombo: Hashable, Sendable, CustomStringConvertible {

@@ -18,7 +18,7 @@ let keybindLog = Log.logger("keybinds")
 
 /// Entry point shared by the three executables.
 ///
-/// One binary, two roles, as in mac-utils:
+/// One binary, two roles:
 ///  * launched with no command (LaunchServices, a login item, `open`) → menubar app;
 ///  * invoked as its CLI name (`teacup`, `tea-wm`, `tea-utils`) or with any command → CLI
 ///    client that forwards argv to the running app.

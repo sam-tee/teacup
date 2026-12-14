@@ -1,8 +1,7 @@
 import Foundation
 
 /// Runs `[keybinds]` commands: `/bin/sh -c COMMAND`, not waited for, with its output in the
-/// log under the `keybinds` category. Adapted from mac-utils, which ran `$SHELL` and discarded
-/// the output; a fixed POSIX shell means a command behaves the same whatever your login shell
+/// log under the `keybinds` category. A fixed POSIX shell rather than `$SHELL` means a command behaves the same whatever your login shell
 /// is, and the log is where to look when one does nothing.
 @MainActor
 enum KeybindRunner {

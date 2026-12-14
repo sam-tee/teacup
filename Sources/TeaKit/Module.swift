@@ -32,6 +32,9 @@ public protocol TeaModule: AnyObject {
     /// The module's section of the menubar menu, rebuilt each time the menu opens. TeaKit adds
     /// the header.
     func menuItems() -> [NSMenuItem]
+    /// The module's sections of the menubar menu, in order, rebuilt each time the menu opens;
+    /// TeaKit adds each header. By default one, `displayName`, holding `menuItems()`.
+    func menuSections() -> [MenuSection]
     /// Extra lines for `status`, e.g. `workspaces: 1 2 [3]`.
     func statusLines() -> [String]
 }
@@ -41,7 +44,21 @@ public extension TeaModule {
     var commands: [ModuleCommand] { [] }
     func apply(_ config: TeaConfig, bindings: inout BindingRegistrar) {}
     func menuItems() -> [NSMenuItem] { [] }
+    func menuSections() -> [MenuSection] { [MenuSection(title: displayName, items: menuItems())] }
     func statusLines() -> [String] { [] }
+}
+
+/// One section of the menubar menu: a header, then its items. A module with more than one
+/// (the utilities and their clipboard history) returns them from `menuSections`.
+@MainActor
+public struct MenuSection {
+    public let title: String
+    public let items: [NSMenuItem]
+
+    public init(title: String, items: [NSMenuItem]) {
+        self.title = title
+        self.items = items
+    }
 }
 
 /// A top-level CLI command a module adds, e.g. `wm` for `tea-wm wm focus left`. Runs on the

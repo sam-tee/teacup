@@ -30,12 +30,21 @@ public enum Command: Equatable, Sendable, CustomStringConvertible {
     case workspacePrev
     case focusWindow(WindowID)
     case toggleSticky
+    /// Focus the workspace shown on the next (or previous) display, left to right (design 4.6).
+    case focusDisplay(DisplayStep)
+    /// Send the focused window to the workspace shown on the next display, and follow it
+    /// unless `follow_moved_window` is off.
+    case moveToDisplay(DisplayStep)
+    /// Show the current workspace on the next display instead, and go with it. Not for a
+    /// pinned workspace.
+    case moveWorkspaceToDisplay(DisplayStep)
 
     /// Every command name, in the order `help` lists them.
     public static let names = [
         "focus", "swap", "centre", "cycle-width", "toggle-full-width", "fill-screen",
         "toggle-float", "consume", "expel", "workspace", "move-to-workspace",
         "workspace-previous", "workspace-next", "workspace-prev", "focus-window", "toggle-sticky",
+        "focus-display", "move-to-display", "move-workspace-to-display",
     ]
 
     /// One line per command, for `teacup wm help`.
@@ -43,7 +52,8 @@ public enum Command: Equatable, Sendable, CustomStringConvertible {
         "focus left|right|up|down", "swap left|right|up|down", "centre", "cycle-width",
         "toggle-full-width", "fill-screen", "toggle-float", "consume", "expel", "workspace N",
         "move-to-workspace N", "workspace-previous", "workspace-next", "workspace-prev",
-        "focus-window ID", "toggle-sticky",
+        "focus-window ID", "toggle-sticky", "focus-display next|prev", "move-to-display next|prev",
+        "move-workspace-to-display next|prev",
     ]
 
     /// The canonical text, which `parse` reads back.
@@ -65,6 +75,9 @@ public enum Command: Equatable, Sendable, CustomStringConvertible {
         case .workspacePrev: "workspace-prev"
         case .focusWindow(let id): "focus-window \(id)"
         case .toggleSticky: "toggle-sticky"
+        case .focusDisplay(let d): "focus-display \(d.rawValue)"
+        case .moveToDisplay(let d): "move-to-display \(d.rawValue)"
+        case .moveWorkspaceToDisplay(let d): "move-workspace-to-display \(d.rawValue)"
         }
     }
 
@@ -96,6 +109,14 @@ public enum Command: Equatable, Sendable, CustomStringConvertible {
             one().flatMap { a in
                 guard let d = Direction(rawValue: a) else {
                     return .failure(CommandError("\(name): expected left, right, up or down, found \"\(a)\""))
+                }
+                return .success(make(d))
+            }
+        }
+        func display(_ make: @escaping (DisplayStep) -> Command) -> Result<Command, CommandError> {
+            one().flatMap { a in
+                guard let d = DisplayStep(rawValue: a) else {
+                    return .failure(CommandError("\(name): expected next or prev, found \"\(a)\""))
                 }
                 return .success(make(d))
             }
@@ -133,6 +154,9 @@ public enum Command: Equatable, Sendable, CustomStringConvertible {
                 return .success(.focusWindow(id))
             }
         case "toggle-sticky": return none(.toggleSticky)
+        case "focus-display": return display { .focusDisplay($0) }
+        case "move-to-display": return display { .moveToDisplay($0) }
+        case "move-workspace-to-display": return display { .moveWorkspaceToDisplay($0) }
         default:
             var message = "unknown command \"\(name)\""
             if let near = suggestion(for: name) { message += " (did you mean \"\(near)\"?)" }
@@ -192,8 +216,7 @@ public struct DefaultBinding: Equatable, Sendable {
 
 public extension Command {
     /// The design 4.1 bindings, all on `super`. `[wm.bindings]` entries replace these by
-    /// combo. `super-tab` and `super-shift-tab` (next display) are left out until multiple
-    /// monitors exist (roadmap step 5), and `toggle-sticky` has no default key.
+    /// combo. `toggle-sticky` and `move-workspace-to-display` have no default key.
     static let defaultBindings: [DefaultBinding] = {
         var b: [DefaultBinding] = []
         for (key, dir) in [("h", "left"), ("j", "down"), ("k", "up"), ("l", "right")] {
@@ -211,6 +234,8 @@ public extension Command {
             DefaultBinding("super-period", "consume"),
             DefaultBinding("super-comma", "expel"),
             DefaultBinding("super-backtick", "workspace-previous"),
+            DefaultBinding("super-tab", "focus-display next"),
+            DefaultBinding("super-shift-tab", "move-to-display next"),
         ]
         for n in 1 ... WMCore.workspaceCount {
             b.append(DefaultBinding("super-\(n)", "workspace \(n)"))

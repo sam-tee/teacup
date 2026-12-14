@@ -2,7 +2,7 @@ import Foundation
 import TeaKit
 import Testing
 
-/// Fixtures from spike 5 (docs/spikes.md): three-finger gesture events with no phase, average
+/// Fixtures from spike 5: three-finger gesture events with no phase, average
 /// finger deltas of about 0.015–0.09 per event, a clear swipe covering 0.15–0.3 of the trackpad
 /// in under 150 ms. Left is negative x, up is positive y (origin bottom left).
 private struct Fingers {
@@ -295,5 +295,94 @@ private func take(_ f: inout SwipeScrollFilter, _ s: ScrollSample) -> Bool {
         var next = wheel
         next.time = 6
         #expect(take(&f, next))
+    }
+}
+
+/// Feeds every sample, then says where the swipe stands at `time` (or just after the last one).
+private func progress(_ r: inout SwipeRecogniser, _ samples: [GestureSample], at time: TimeInterval? = nil) -> SwipeProgress? {
+    for s in samples { _ = r.feed(s) }
+    return r.progress(at: time ?? samples.last?.time ?? 0)
+}
+
+/// Whether `p` is a swipe that hasn't fired, heading `direction`, `fraction` of the way there.
+private func heading(_ p: SwipeProgress?, _ direction: SwipeDirection, _ fraction: Double) -> Bool {
+    guard let p else { return false }
+    return p.direction == direction && abs(p.fraction - fraction) < 1e-9 && p.steps == 0
+}
+
+/// The preview's view of a swipe (design 4.2): progress is read, never fed back, so it can't
+/// change when or where a swipe fires.
+@Suite struct SwipeProgressTests {
+    @Test func nothingBeforeASwipe() {
+        let r = SwipeRecogniser()
+        #expect(r.progress(at: 100) == nil)
+        var two = SwipeRecogniser()
+        var f = Fingers()
+        f.positions.removeLast()
+        let samples = swipe(&f, x: -1)
+        #expect(progress(&two, samples) == nil) // other finger counts aren't a swipe
+    }
+
+    @Test func restingFingersHaveNoDirection() {
+        var r = SwipeRecogniser()
+        let f = Fingers()
+        #expect(progress(&r, [f.sample]) == SwipeProgress(direction: nil, fraction: 0, steps: 0))
+    }
+
+    @Test func fractionGrowsTowardsTheThreshold() {
+        var r = SwipeRecogniser()
+        var f = Fingers()
+        let (start, a, b, c) = (f.sample, f.move(-0.03, 0), f.move(-0.03, 0), f.move(0, 0.1))
+        #expect(heading(progress(&r, [start, a]), .left, 0.25))
+        #expect(heading(progress(&r, [b]), .left, 0.5))
+        #expect(heading(progress(&r, [c]), .up, 0.1 / 0.12)) // y now leads
+    }
+
+    @Test func firingLocksTheDirectionAndCountsTheStep() {
+        var r = SwipeRecogniser()
+        var f = Fingers()
+        let fired = SwipeProgress(direction: .left, fraction: 1, steps: 1)
+        let samples = swipe(&f, x: -1)
+        #expect(progress(&r, samples) == fired)
+        // Turning round after the step changes nothing: one step per swipe.
+        let back = [f.move(0.3, 0), f.move(0.3, 0)]
+        #expect(progress(&r, back) == fired)
+    }
+
+    /// There's no lift event: the swipe is over once its samples stop for the idle timeout,
+    /// and other finger counts in between neither end it nor keep it going.
+    @Test func endsAfterTheIdleTimeout() {
+        var r = SwipeRecogniser()
+        var f = Fingers()
+        let samples = swipe(&f, x: 1)
+        let end = f.time
+        #expect(progress(&r, samples, at: end + 0.149)?.steps == 1)
+        #expect(progress(&r, [GestureSample(time: end + 0.1, touches: [])], at: end + 0.151) == nil)
+    }
+
+    @Test func aNewSwipeStartsAfresh() {
+        var r = SwipeRecogniser()
+        var f = Fingers()
+        _ = progress(&r, swipe(&f, x: -1))
+        let (later, down) = (f.wait(0.2), f.move(0, -0.06))
+        #expect(progress(&r, [later]) == SwipeProgress(direction: nil, fraction: 0, steps: 0))
+        #expect(heading(progress(&r, [down]), .down, 0.5))
+    }
+
+    /// Reading progress after every sample fires exactly as feeding alone does.
+    @Test func readingProgressChangesNothing() {
+        var plain = SwipeRecogniser()
+        var watched = SwipeRecogniser()
+        var f = Fingers()
+        var samples = swipe(&f, x: -1)
+        samples.append(f.wait(0.2))
+        samples += swipeDeltas.map { f.move(0, -$0) }
+        var withProgress: [SwipeDirection] = []
+        for s in samples {
+            if let d = watched.feed(s) { withProgress.append(d) }
+            _ = watched.progress(at: s.time)
+        }
+        #expect(run(&plain, samples) == withProgress)
+        #expect(withProgress == [.left, .up])
     }
 }

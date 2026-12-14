@@ -265,15 +265,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         title.isEnabled = false
         menu.addItem(title)
 
-        // Each module's own section.
-        for module in modules {
+        // Each module's own sections.
+        for section in modules.flatMap({ $0.menuSections() }) {
             menu.addItem(.separator())
-            menu.addItem(.sectionHeader(title: module.displayName))
-            let items = module.menuItems()
-            if items.isEmpty {
+            menu.addItem(.sectionHeader(title: section.title))
+            if section.items.isEmpty {
                 menu.addItem(disabled("Nothing here yet"))
             }
-            for mi in items { menu.addItem(mi) }
+            for mi in section.items { menu.addItem(mi) }
         }
 
         // TeaKit's: problems first, since the menu is where you look when something's wrong.
@@ -322,7 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return mi
     }
 
-    /// `[keybinds]`, as in mac-utils: clicking one runs it, as if its keys had been pressed.
+    /// `[keybinds]`: clicking one runs it, as if its keys had been pressed.
     private func keybindsMenu() -> NSMenu {
         let menu = NSMenu()
         let binds = store.config.keybinds

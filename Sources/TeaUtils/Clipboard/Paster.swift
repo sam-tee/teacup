@@ -2,9 +2,8 @@ import AppKit
 import ApplicationServices
 
 /// Synthesises ⌘V into the frontmost app (shift-select in the history popup,
-/// `clip select ID --paste`). Posting keyboard events needs Accessibility. Copied from
-/// mac-utils, except that it doesn't prompt for Accessibility: teacup never does (the
-/// menu's *Grant Accessibility…* opens the settings).
+/// `clip select ID --paste`). Posting keyboard events needs Accessibility, which it never
+/// prompts for: teacup never does (the menu's *Grant Accessibility…* opens the settings).
 @MainActor
 enum Paster {
     static var allowed: Bool { AXIsProcessTrusted() }

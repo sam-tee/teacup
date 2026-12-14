@@ -3,7 +3,7 @@ import os
 import TeaKit
 import TeaUtilsCore
 
-/// Reverse mouse scroll (mac-utils' ScrollReverser): mouse wheels scroll the other way to
+/// Reverse mouse scroll: mouse wheels scroll the other way to
 /// macOS's Natural scrolling setting, and trackpads stay as they are.
 ///
 /// It doesn't have a tap of its own: it hands the input centre a rewriter that runs in the

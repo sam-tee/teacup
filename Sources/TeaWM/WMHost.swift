@@ -5,8 +5,8 @@ import TeaWMCore
 
 let wmLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "party.samtee.TeaWM", category: "wm")
 
-/// Owns the core (wm-core.md) on the main actor: turns what the app workers see into inputs,
-/// and applies the effects the core returns. This is the adapter's checklist (wm-core.md 8)
+/// Owns the core (wm-core) on the main actor: turns what the app workers see into inputs,
+/// and applies the effects the core returns. This is the adapter's checklist (wm-core 8)
 /// in one place.
 @MainActor
 final class WMHost {
@@ -14,6 +14,9 @@ final class WMHost {
     private let layoutURL: URL
     /// After every input, for the status item and menu.
     var onChange: (() -> Void)?
+    /// teacup's own overlays that take no clicks (the swipe preview): hover and clicks look
+    /// past them to the window behind.
+    var ignoredWindows: () -> Set<WindowID> = { [] }
 
     private var workers: [pid_t: AppWorker] = [:]
     /// The latest facts read for every window, by ID. A sync after wake must be complete,
@@ -25,7 +28,7 @@ final class WMHost {
     private var unmanaged: Set<WindowID> = []
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
-    // The first sync (wm-core.md 8.8) and re-syncs after wake.
+    // The first sync (wm-core 8.8) and re-syncs after wake.
     private var synced = false
     private var syncGeneration = 0
     private var awaitingScans: Set<pid_t> = []
@@ -44,7 +47,7 @@ final class WMHost {
     private var tickTimer: Timer?
     private var saveWork: DispatchWorkItem?
     private var pendingSave: WMSnapshot?
-    /// `save` effects come with every scroll and floating drag (wm-core.md 8.11).
+    /// `save` effects come with every scroll and floating drag (wm-core 8.11).
     static let saveDelay: TimeInterval = 1
 
     /// Focus, clear-focus and raises in order, each waiting for the previous one: they touch
@@ -223,7 +226,7 @@ final class WMHost {
     private func applyEnvironment() {
         environmentWork = nil
         let screens = Screens.current()
-        wmLog.info("screens: \(screens.map { "\($0.id) \($0.frame) visible \($0.visibleFrame)" }.joined(separator: "; "), privacy: .public)")
+        wmLog.info("screens: \(screens.map { "\($0.id) \($0.name) \($0.uuid ?? "no UUID") \($0.frame) visible \($0.visibleFrame)" }.joined(separator: "; "), privacy: .public)")
         if !screens.isEmpty { feed(.screensChanged(screens)) }
         // Woken to the lock screen, apps listed only some of their windows (the first test
         // of step 4 lost every window parked on another workspace). Re-sync once unlocked.
@@ -416,7 +419,7 @@ final class WMHost {
 
     /// A window ID the core may not know: a new window, or a background tab coming forward.
     /// Tabs are only considered once one of the same app's managed windows has left
-    /// `AXWindows` while still existing (wm-core.md 8.6), or a genuinely new window with an
+    /// `AXWindows` while still existing (wm-core 8.6), or a genuinely new window with an
     /// identical frame would be taken for a tab.
     private func discovered(_ f: WindowFacts, axWindows: Set<WindowID>) {
         if core.knows(f.id) {
@@ -534,7 +537,7 @@ final class WMHost {
     }
 
     /// When you last pressed a key or clicked, in any app, on the core's clock. With nothing
-    /// since a window closed, an activation is macOS's for a little longer (wm-core.md 4).
+    /// since a window closed, an activation is macOS's for a little longer (wm-core 4).
     private static func lastUserInput() -> TimeInterval {
         let kinds: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
         let ago = kinds.map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min() ?? 0
@@ -601,7 +604,7 @@ final class WMHost {
         }
     }
 
-    /// Background tabs die silently when their window closes (wm-core.md 8.6): check every
+    /// Background tabs die silently when their window closes (wm-core 8.6): check every
     /// tab group against the window server, now and again shortly after.
     private func pruneDeadTabs(again: Bool) {
         let groups = core.windowList().filter { !$0.tabs.isEmpty }
@@ -687,7 +690,8 @@ final class WMHost {
                 let focusedPid = focused.flatMap { lastFacts[$0]?.pid ?? core.window($0)?.pid }
                 let raise = ids.filter { id in id == focused || focusedPid == nil || pid(of: id) != focusedPid }
                 if !raise.isEmpty { enqueue(.raise(raise)) }
-            case .warpPointer(_, let frame, _, let onlyIfOutside):
+            case .warpPointer(_, let frame, _, let onlyIfOutside),
+                 .warpPointerToDisplay(_, let frame, let onlyIfOutside):
                 warp(to: frame, onlyIfOutside: onlyIfOutside)
             case .requestTick(let at):
                 scheduleTick(at)
@@ -771,7 +775,7 @@ final class WMHost {
     // MARK: Pointer
 
     /// Mouse follows focus (design 4.3). Then reports the warp, so the movement can't cause
-    /// hover focus (wm-core.md 8.2).
+    /// hover focus (wm-core 8.2).
     private func warp(to frame: Rect, onlyIfOutside: Bool) {
         if onlyIfOutside, let loc = CGEvent(source: nil)?.location,
            frame.contains(Point(x: Double(loc.x), y: Double(loc.y))) { return }
@@ -782,7 +786,7 @@ final class WMHost {
         feed(.pointerWarped(p))
     }
 
-    /// One timer, replaced by each request (wm-core.md 8.3).
+    /// One timer, replaced by each request (wm-core 8.3).
     private func scheduleTick(_ at: TimeInterval) {
         tickTimer?.invalidate()
         let t = Timer(timeInterval: max(0, at - Self.now()), repeats: false) { [weak self] _ in
@@ -802,7 +806,7 @@ final class WMHost {
         if let loc = CGEvent(source: nil)?.location {
             let p = Point(x: Double(loc.x), y: Double(loc.y))
             if let hit = core.hitTest(p), !isInFront(hit.window, at: p) {
-                wmLog.debug("hover: \(hit.window) is covered at \(p, privacy: .public) by \(String(describing: WindowServer.topWindow(at: p, displays: self.core.screens.map(\.frame))), privacy: .public)")
+                wmLog.debug("hover: \(hit.window) is covered at \(p, privacy: .public) by \(String(describing: WindowServer.topWindow(at: p, displays: self.core.screens.map(\.frame), ignoring: self.ignoredWindows())), privacy: .public)")
                 // A point over no window cancels the pending hover.
                 feed(.pointerMoved(Point(x: -1e7, y: -1e7)))
                 return
@@ -817,7 +821,7 @@ final class WMHost {
 
     /// Whether `window` (or one of its tabs) is the front-most window at `p`.
     private func isInFront(_ window: WindowID, at p: Point) -> Bool {
-        guard let top = WindowServer.topWindow(at: p, displays: core.screens.map(\.frame)) else { return true }
+        guard let top = WindowServer.topWindow(at: p, displays: core.screens.map(\.frame), ignoring: ignoredWindows()) else { return true }
         if top.id == window { return true }
         return core.window(top.id)?.id == window
     }

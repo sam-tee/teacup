@@ -2,7 +2,7 @@ import Foundation
 
 /// Takes the global `--config FILE` (or `--config=FILE`) option off the front of argv, before
 /// the command, so it can't clash with a command's own options. The path is made absolute
-/// against `cwd`, since the app may be started from another directory. Copied from mac-utils.
+/// against `cwd`, since the app may be started from another directory.
 public func splitConfigOption(_ argv: [String],
                               cwd: String = FileManager.default.currentDirectoryPath) throws -> (config: URL?, rest: [String]) {
     var rest = argv[...]
@@ -34,7 +34,7 @@ public func dropSystemArguments(_ argv: [String]) -> [String] {
 }
 
 /// Tiny argument scanner for module commands: `--name value`, `--name=value`, boolean flags
-/// and positionals; `--` ends the options. Copied from mac-utils.
+/// and positionals; `--` ends the options.
 public struct Args {
     public private(set) var positionals: [String] = []
     private var options: [String: String] = [:]

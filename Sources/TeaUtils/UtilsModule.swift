@@ -5,17 +5,9 @@ import TeaUtilsCore
 
 let utilsLog = Log.logger("utils")
 
-/// The utilities from mac-utils (roadmap step 6): clipboard history, Caps Lock tap-hold,
-/// reverse mouse scroll, the keyboard cleaner, the colour picker and sleep suspend.
-///
-/// **Not next to mac-utils.** While mac-utils (process `MacUtils`) runs, none of them run:
-/// both would remap Caps Lock (with the same F18 entry, so the HID property can't say whose
-/// it is), both would reverse the wheel, cancelling out, and both would record every copy
-/// (and claim `ctrl-shift-v` and `ctrl-cmd-p`). Checked at start, when an app launches or
-/// quits, and every 5 s; they start within 5 s of mac-utils quitting. While it runs, nothing
-/// here touches the Caps Lock mapping (`CapsLockController.relinquish`), the clipboard
-/// history neither polls nor has its database open, no hotkey is bound (so mac-utils' own get
-/// the keys), and sleep suspend lets go of its assertion until mac-utils quits.
+/// The utilities (roadmap step 6): clipboard history, Caps Lock tap-hold, reverse mouse
+/// scroll, the keyboard cleaner, the colour picker and sleep suspend. Each runs as the config
+/// and the menu's and CLI's switches say; `reconcile` brings them in line after any change.
 @MainActor
 public final class UtilsModule: NSObject, TeaModule {
     public let id = ModuleID.utils
@@ -34,8 +26,6 @@ public final class UtilsModule: NSObject, TeaModule {
     private var scrollOverride: Bool?
     /// Sleep suspend as switched from the menu, the CLI or its hotkey: off at every start.
     private var suspendWanted = false
-    /// mac-utils' processes, while it runs.
-    private var macUtils: [String] = []
     private var capsLock: CapsLockController?
     private let reverser = ScrollReverser()
     private var cleaner: KeyboardCleaner?
@@ -48,12 +38,8 @@ public final class UtilsModule: NSObject, TeaModule {
     /// The hotkeys in the last binding table, by id.
     private var registeredHotkeys: Set<String> = []
     private var checkTimer: Timer?
-    private var observers: [NSObjectProtocol] = []
 
-    /// mac-utils' executable name (`proc_name`), and its bundle ID for the launch and quit
-    /// notifications.
-    nonisolated static let macUtilsProcess = "MacUtils"
-    nonisolated static let macUtilsBundleID = "party.samtee.MacUtils"
+    /// How often a missing Screen Recording grant is checked for, while a warning is up.
     static let checkInterval: TimeInterval = 5
 
     public override init() {}
@@ -86,7 +72,7 @@ public final class UtilsModule: NSObject, TeaModule {
             return self.suspendCommand(args)
         }
         return [
-            ModuleCommand(name: "clip", summary: "clipboard history: show, list, get, select, pin, import-mac-utils… (clip help)", run: clipRun),
+            ModuleCommand(name: "clip", summary: "clipboard history: show, list, get, select, pin, clear… (clip help)", run: clipRun),
             ModuleCommand(name: "clipboard", summary: "the same as clip", run: clipRun),
             scroll, caps,
             ModuleCommand(name: "clean", summary: "keyboard cleaner: lock the keyboard [--timeout SECONDS]", run: clean),
@@ -99,13 +85,12 @@ public final class UtilsModule: NSObject, TeaModule {
 
     private var capsOn: Bool { capsOverride ?? capsSettings.enabled }
     private var scrollOn: Bool { scrollOverride ?? scrollSettings.reverseMouse }
-    private var blocked: Bool { !macUtils.isEmpty }
     /// The clipboard history records copies only while this holds.
-    private var clipRuns: Bool { started && !blocked && clipSettings.enabled }
-    /// The hotkeys to bind now, by id. Only while the utilities may run, so otherwise the keys
-    /// reach other apps (and mac-utils' own hotkeys); the clipboard's only while it records.
+    private var clipRuns: Bool { started && clipSettings.enabled }
+    /// The hotkeys to bind now, by id. None until the module starts; the clipboard's only
+    /// while it records, so otherwise its keys reach other apps.
     private var wantedHotkeys: [(id: String, combo: KeyCombo, action: @MainActor () -> Void)] {
-        guard started, !blocked else { return [] }
+        guard started else { return [] }
         var keys: [(id: String, combo: KeyCombo, action: @MainActor () -> Void)] = []
         if clipRuns, let k = clipSettings.hotkey {
             keys.append((ClipboardSettings.hotkeyID, k, { [weak self] in self?.togglePanel() }))
@@ -158,21 +143,9 @@ public final class UtilsModule: NSObject, TeaModule {
         clip.onChange = { [weak self] in self?.panel?.reload() }
         clipboard = clip
 
-        let ws = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
-            observers.append(ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
-                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                let isMacUtils = app?.bundleIdentifier == Self.macUtilsBundleID
-                    || app?.executableURL?.lastPathComponent == Self.macUtilsProcess
-                guard isMacUtils else { return }
-                MainActor.assumeIsolated { self?.checkMacUtils() }
-            })
-        }
-        // `nix run .#test` copies and anything started outside LaunchServices aren't announced.
+        // macOS doesn't announce a Screen Recording grant: this clears its warning within 5 s.
         let t = Timer(timeInterval: Self.checkInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.checkMacUtils()
-                // A Screen Recording grant clears its warning within 5 s.
                 if self?.pickNeedsScreenRecording == true, ScreenSampler.hasAccess { self?.updateWarnings() }
             }
         }
@@ -180,13 +153,10 @@ public final class UtilsModule: NSObject, TeaModule {
         RunLoop.main.add(t, forMode: .common)
         checkTimer = t
 
-        macUtils = Self.runningMacUtils()
         reconcile()
     }
 
     public func stop() {
-        for o in observers { NSWorkspace.shared.notificationCenter.removeObserver(o) }
-        observers = []
         checkTimer?.invalidate()
         checkTimer = nil
         cleaner?.stop(.cancelled)
@@ -195,37 +165,18 @@ public final class UtilsModule: NSObject, TeaModule {
         panel?.close()
         clipboard?.stop()
         host?.input.setScrollRewriter(nil)
-        // Takes the mapping off only if this process owns it: never while mac-utils runs.
+        // Takes the mapping off only if this process put it on (or took over a crash's).
         capsLock?.shutdown()
         started = false
     }
 
-    static func runningMacUtils() -> [String] {
-        RunningProcesses.named([macUtilsProcess])
-    }
-
-    private func checkMacUtils() {
-        let now = Self.runningMacUtils()
-        guard now != macUtils else { return }
-        macUtils = now
-        utilsLog.notice("mac-utils \(now.isEmpty ? "quit; starting the utilities" : "is running; stopping the utilities", privacy: .public)")
-        reconcile()
-    }
-
-    /// Starts or stops each utility to match the config, the switches and mac-utils.
+    /// Starts or stops each utility to match the config and the switches.
     private func reconcile() {
         guard started, let host, let capsLock, let clipboard else { return }
         suspend.preventDisplaySleep = suspendSettings.preventDisplaySleep
-        if blocked {
-            capsLock.relinquish()
-            host.input.setScrollRewriter(nil)
-            picker.cancel()
-            suspend.set(false)
-        } else {
-            capsLock.set(capsOn ? capsSettings : nil)
-            host.input.setScrollRewriter(scrollOn ? reverser.rewriter : nil)
-            if !suspend.set(suspendWanted) { suspendWanted = false }
-        }
+        capsLock.set(capsOn ? capsSettings : nil)
+        host.input.setScrollRewriter(scrollOn ? reverser.rewriter : nil)
+        if !suspend.set(suspendWanted) { suspendWanted = false }
         clipboard.apply(clipSettings)
         if clipRuns {
             clipboard.start()
@@ -239,11 +190,8 @@ public final class UtilsModule: NSObject, TeaModule {
 
     private func updateWarnings() {
         guard let host else { return }
-        host.warnings.set("mac-utils", source: "utils", blocked
-            ? "mac-utils is running, so teacup's utilities (clipboard history, Caps Lock, reverse scroll, cleaner, colour picker, sleep suspend) stay off until it quits"
-            : nil)
         if pickNeedsScreenRecording, ScreenSampler.hasAccess { pickNeedsScreenRecording = false }
-        host.warnings.set("screen-recording", source: "utils", pickNeedsScreenRecording && !blocked
+        host.warnings.set("screen-recording", source: "utils", pickNeedsScreenRecording
             ? "The colour picker needs Screen Recording: \(PickerError.howToGrant)"
             : nil)
         host.warnings.set("clipboard", source: "utils", clipRuns
@@ -258,13 +206,10 @@ public final class UtilsModule: NSObject, TeaModule {
 
     public func statusLines() -> [String] {
         var lines: [String] = []
-        if blocked { lines.append("off: mac-utils is running (\(macUtils.joined(separator: ", ")))") }
-        let capsLine = blocked ? "off (mac-utils)" : (capsLock?.statusLine ?? "off")
-        lines.append("caps lock: \(capsLine)\(capsOverride != nil ? " (switched from the menu)" : "")")
+        lines.append("caps lock: \(capsLock?.statusLine ?? "off")\(capsOverride != nil ? " (switched from the menu)" : "")")
         if let report = capsLock?.tapReport, report != "off" { lines.append("caps tap: \(report)") }
-        let reversing = !blocked && scrollOn
-        lines.append("scroll: mouse wheels \(reversing ? "reversed" : "not reversed")"
-            + (reversing ? ", \(reverser.count) events so far" : "")
+        lines.append("scroll: mouse wheels \(scrollOn ? "reversed" : "not reversed")"
+            + (scrollOn ? ", \(reverser.count) events so far" : "")
             + (scrollOverride != nil ? " (switched from the menu)" : ""))
         if let cleaner, cleaner.isActive {
             lines.append("cleaner: active, unlocks in \(CleanerUnlock.countdown(cleaner.remaining))")
@@ -273,14 +218,9 @@ public final class UtilsModule: NSObject, TeaModule {
         }
         lines += clipStatusLines()
         let access = ScreenSampler.hasAccess ? "Screen Recording granted" : "Screen Recording NOT granted (\(PickerError.howToGrant))"
-        let pickerState = blocked ? "off (mac-utils)" : picker.isActive ? "open" : "ready"
+        let pickerState = picker.isActive ? "open" : "ready"
         lines.append("colour: \(pickerState), \(access); `colour` prints \(colourSettings.format.rawValue)")
-        let suspendState: String
-        if suspend.isOn {
-            suspendState = "on: \(suspend.assertionType) held as '\(SuspendController.assertionName)'"
-        } else {
-            suspendState = "off" + (suspendWanted && blocked ? " (switched on, but mac-utils is running)" : "")
-        }
+        let suspendState = suspend.isOn ? "on: \(suspend.assertionType) held as '\(SuspendController.assertionName)'" : "off"
         lines.append("suspend: \(suspendState)")
         return lines
     }
@@ -288,9 +228,7 @@ public final class UtilsModule: NSObject, TeaModule {
     private func clipStatusLines() -> [String] {
         guard let clipboard else { return [] }
         let state: String
-        if blocked {
-            state = "off (mac-utils)"
-        } else if !clipSettings.enabled {
+        if !clipSettings.enabled {
             state = "off ([clipboard] enabled = false)"
         } else {
             let list = clipboard.list
@@ -315,13 +253,13 @@ public final class UtilsModule: NSObject, TeaModule {
 
     // MARK: Menu
 
-    public func menuItems() -> [NSMenuItem] {
+    /// Two sections: the utilities' switches and actions, then the clipboard history's.
+    public func menuSections() -> [MenuSection] {
+        [MenuSection(title: displayName, items: utilityItems()), MenuSection(title: "Clipboard", items: clipboardItems())]
+    }
+
+    private func utilityItems() -> [NSMenuItem] {
         var items: [NSMenuItem] = []
-        if blocked {
-            let mi = NSMenuItem(title: "Off: mac-utils is running", action: nil, keyEquivalent: "")
-            mi.isEnabled = false
-            items.append(mi)
-        }
         items.append(switchItem("Caps Lock Tap-Hold", isOn: capsOn) { [weak self] on in
             self?.capsOverride = on
             self?.reconcile()
@@ -330,43 +268,69 @@ public final class UtilsModule: NSObject, TeaModule {
             self?.scrollOverride = on
             self?.reconcile()
         })
-        items.append(switchItem("Suspend Sleep", isOn: suspendWanted && !blocked) { [weak self] on in
+        items.append(switchItem("Suspend Sleep", isOn: suspendWanted) { [weak self] on in
             self?.setSuspend(on)
         })
-        let colour = NSMenuItem(title: "Colour Picker", action: blocked ? nil : #selector(pickColourFromMenu), keyEquivalent: "")
+        let colour = NSMenuItem(title: "Colour Picker", action: #selector(pickColourFromMenu), keyEquivalent: "")
         colour.target = self
-        colour.isEnabled = !blocked
         if registeredHotkeys.contains(ColourSettings.hotkeyID), let combo = colourSettings.hotkey { colour.showShortcut(combo) }
         items.append(colour)
-        if !blocked, !ScreenSampler.hasAccess {
+        if !ScreenSampler.hasAccess {
             // Opens System Settings at the list; adding the app there is yours to do.
             let grant = NSMenuItem(title: "Grant Screen Recording…", action: #selector(openScreenRecordingSettings), keyEquivalent: "")
             grant.target = self
             grant.toolTip = "The colour picker needs it: " + PickerError.howToGrant
             items.append(grant)
         }
-        let clean = NSMenuItem(title: "Keyboard Cleaner", action: blocked ? nil : #selector(startCleanerFromMenu), keyEquivalent: "")
+        let clean = NSMenuItem(title: "Keyboard Cleaner", action: #selector(startCleanerFromMenu), keyEquivalent: "")
         clean.target = self
-        clean.isEnabled = !blocked
         if registeredHotkeys.contains(CleanerSettings.hotkeyID), let combo = cleanerSettings.hotkey { clean.showShortcut(combo) }
         items.append(clean)
+        return items
+    }
 
+    /// Characters of the current item's title in the menu, which doesn't clip long ones itself.
+    static let currentTitleLimit = 50
+
+    /// Built as the menu opens (TeaKit rebuilds it each time), so a copy costs the menu nothing.
+    private func clipboardItems() -> [NSMenuItem] {
+        var items: [NSMenuItem] = []
         let history = NSMenuItem(title: "Clipboard History…", action: clipRuns ? #selector(showHistoryFromMenu) : nil, keyEquivalent: "")
         history.target = self
         history.isEnabled = clipRuns
         if registeredHotkeys.contains(ClipboardSettings.hotkeyID), let combo = clipSettings.hotkey { history.showShortcut(combo) }
         if !clipSettings.enabled { history.toolTip = "[clipboard] enabled = false" }
+        guard clipRuns, let clipboard else { return [history] }
+        // First, so it's clear what ⌘V pastes before anything else.
+        items.append(currentClipItem(clipboard))
         items.append(history)
-        if clipRuns, let clipboard {
-            items.append(switchItem("Record Clipboard", isOn: !clipboard.paused) { [weak self] on in
-                self?.clipboard?.setPaused(!on)
-            })
-            let ignore = NSMenuItem(title: "Ignore Next Copy", action: #selector(ignoreNextCopy), keyEquivalent: "")
-            ignore.target = self
-            ignore.state = clipboard.ignoreNext ? .on : .off
-            items.append(ignore)
-        }
+        items.append(switchItem("Record Clipboard", isOn: !clipboard.paused) { [weak self] on in
+            self?.clipboard?.setPaused(!on)
+        })
+        let ignore = NSMenuItem(title: "Ignore Next Copy", action: #selector(ignoreNextCopy), keyEquivalent: "")
+        ignore.target = self
+        ignore.state = clipboard.ignoreNext ? .on : .off
+        items.append(ignore)
         return items
+    }
+
+    /// What's on the clipboard now (what ⌘V pastes), from the history, behind a clipboard
+    /// icon. Clicking it opens the history. Only a title, never the contents beyond it.
+    private func currentClipItem(_ clipboard: ClipboardHistory) -> NSMenuItem {
+        let title: String
+        switch clipboard.current {
+        case .empty:
+            title = "Clipboard is empty"
+        case .notInHistory:
+            title = "Not in the history"
+        case let .item(id):
+            title = clipboard.list.item(id).map { "“\($0.shortTitle(Self.currentTitleLimit))”" } ?? "Not in the history"
+        }
+        let mi = NSMenuItem(title: title, action: #selector(showHistoryFromMenu), keyEquivalent: "")
+        mi.target = self
+        mi.image = NSImage(systemSymbolName: "clipboard", accessibilityDescription: "On the clipboard")
+        mi.toolTip = "What ⌘V pastes now. Click for the history."
+        return mi
     }
 
     @objc private func showHistoryFromMenu() {
@@ -412,8 +376,8 @@ public final class UtilsModule: NSObject, TeaModule {
     private func setSuspend(_ on: Bool) -> Bool {
         suspendWanted = on
         reconcile()
-        utilsLog.notice("suspend: \(on ? "on" : "off", privacy: .public)\(self.blocked ? " (mac-utils is running, so not held)" : "", privacy: .public)")
-        return blocked || suspend.isOn == on
+        utilsLog.notice("suspend: \(on ? "on" : "off", privacy: .public)")
+        return suspend.isOn == on
     }
 
     private func suspendCommand(_ args: [String]) -> IPCResponse {
@@ -424,14 +388,13 @@ public final class UtilsModule: NSObject, TeaModule {
         case "off": want = false
         case "toggle": want = !suspendWanted
         case "status":
-            return .ok((suspend.isOn ? "on" : "off") + (suspendWanted && blocked ? " (switched on, but mac-utils is running, so it isn't)" : ""))
+            return .ok(suspend.isOn ? "on" : "off")
         case "help", "-h", "--help":
             return .ok("usage: suspend [on|off|toggle|status]\n\nKeeps the Mac awake (and the display, with [suspend] prevent_display_sleep) until switched off or the app quits. Off at every start.")
         default:
             return .fail("suspend: unknown action '\(args[0])' (on, off, toggle, status)", code: 2)
         }
         guard setSuspend(want) else { return .fail("suspend: could not take the power assertion (see the log)") }
-        if blocked { return .ok("\(want ? "on" : "off") (but mac-utils is running, so it isn't; use `mac-utils suspend`)") }
         return .ok(want ? "on until switched off or the app quits" : "off")
     }
 
@@ -447,7 +410,6 @@ public final class UtilsModule: NSObject, TeaModule {
     /// The menu and the hotkey: pick, copy hex, show it. Pressing the hotkey again closes the
     /// picker. Without Screen Recording it says how to grant it, and never asks macOS to.
     private func pickColourInteractively() {
-        guard !blocked else { return }
         guard !picker.isActive else { return picker.cancel() }
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -498,8 +460,8 @@ public final class UtilsModule: NSObject, TeaModule {
     Needs Screen Recording, which is never asked for.
     """
 
-    /// `colour …`, as mac-utils' `colour`. Ctrl-C in the CLI cancels the task, which closes
-    /// the picker.
+    /// `colour …`: pick (or sample) a colour and print it. Ctrl-C in the CLI cancels the task,
+    /// which closes the picker.
     private func colourCommand(_ argv: [String]) async -> IPCResponse {
         var args: Args
         do {
@@ -525,7 +487,6 @@ public final class UtilsModule: NSObject, TeaModule {
             }
             format = f
         }
-        guard !blocked else { return .fail("colour: mac-utils is running, so teacup's utilities are off; use `mac-utils colour`") }
 
         let rgb: RGB
         let copy: Bool
@@ -587,7 +548,6 @@ public final class UtilsModule: NSObject, TeaModule {
                 return .fail("clean: unexpected argument '\(a)' (usage: clean [--timeout SECONDS])", code: 2)
             }
         }
-        guard !blocked else { return .fail("clean: mac-utils is running, so teacup's utilities are off; use `mac-utils clean`") }
         if cleaner?.isActive == true { return .fail("clean: cleaning mode is already active") }
         do {
             try startCleaner(timeout: timeout)
@@ -625,15 +585,10 @@ public final class UtilsModule: NSObject, TeaModule {
       clear [--all]         remove the unpinned items (or all of them)
       pause | resume        stop or start recording copies, until the app quits
       ignore-next           don't record the next copy
-      import-mac-utils [PATH]
-                            copy mac-utils' history in (default
-                            ~/.local/share/mac-utils/clipboard/history.sqlite; quit mac-utils
-                            first). Reads a copy of its files, never the files themselves;
-                            items already here are skipped. Prints what it did.
     """
 
     private func clipCommand(_ argv: [String]) async -> IPCResponse {
-        // Options may come before the action too (`clip -n 5 list`), as in mac-utils.
+        // Options may come before the action too (`clip -n 5 list`).
         var args: Args
         do {
             args = try Args(argv, valued: ["--count", "--search", "--mode"], aliases: ["-n": "--count", "-s": "--search"])
@@ -642,9 +597,6 @@ public final class UtilsModule: NSObject, TeaModule {
         }
         let action = args.positionals.first ?? "show"
         if ["help", "-h"].contains(action) || args.flag("--help") { return .ok(Self.clipUsage) }
-        guard !blocked else {
-            return .fail("clip: mac-utils is running, so teacup's utilities are off; use `mac-utils clip`")
-        }
         guard clipSettings.enabled else { return .fail("clip: clipboard history is off ([clipboard] enabled = false)") }
         guard let history = clipboard, history.isRunning else { return .fail("clip: clipboard history isn't running") }
         do {
@@ -729,45 +681,9 @@ public final class UtilsModule: NSObject, TeaModule {
             try noMore()
             history.setIgnoreNext()
             return .ok("the next copy won't be recorded")
-        case "import-mac-utils":
-            try noMore(1)
-            return try await importMacUtils(history, path: rest.first)
         default:
             throw ArgsError(message: "unknown action (see `clip help`)")
         }
-    }
-
-    /// `clip import-mac-utils [PATH]`: opt-in, never automatic. mac-utils' files are only
-    /// copied (`MacUtilsImport`), and only while it isn't running.
-    private func importMacUtils(_ history: ClipboardHistory, path: String?) async throws -> IPCResponse {
-        let url: URL
-        if let path {
-            // Resolved here, in the app, whose working directory isn't the shell's.
-            let expanded = NSString(string: path).expandingTildeInPath
-            guard expanded.hasPrefix("/") else {
-                throw ArgsError(message: "give an absolute path or one starting with ~ (the app can't see your shell's directory)")
-            }
-            url = URL(fileURLWithPath: expanded)
-        } else {
-            url = MacUtilsImport.defaultURL
-        }
-        // Again now, not as of the last 5 s check: its files must not be changing.
-        let running = Self.runningMacUtils()
-        guard running.isEmpty else {
-            return .fail("clip import-mac-utils: mac-utils is running (\(running.joined(separator: ", "))); quit it first")
-        }
-        // Reading 20 MB or so of copies off the main thread; the insert is one transaction.
-        let source = try await Task.detached { try MacUtilsImport.read(url) }.value
-        let r = try history.importItems(source.items, withoutContents: source.withoutContents)
-        utilsLog.notice("clipboard: imported \(r.imported) of \(r.found) items from \(url.path, privacy: .public)")
-        var lines = ["imported \(r.imported) of \(r.found) items from \(url.path) (\(r.pinned) pinned)"]
-        if r.duplicates > 0 { lines.append("skipped \(r.duplicates) already in the history") }
-        if r.withoutContents > 0 { lines.append("skipped \(r.withoutContents) with no contents") }
-        if r.pruned > 0 {
-            lines.append("then pruned \(r.pruned) of them, the oldest, to keep history_size = \(clipSettings.historySize) unpinned items")
-        }
-        lines.append("mac-utils' files were only copied; nothing was written to them")
-        return .ok(lines.joined(separator: "\n"))
     }
 
     // MARK: Switch commands
@@ -780,12 +696,12 @@ public final class UtilsModule: NSObject, TeaModule {
         case "off": want = false
         case "toggle": want = !current
         case "status":
-            return .ok((current ? "on" : "off") + (blocked ? " (but mac-utils is running, so it isn't)" : ""))
+            return .ok(current ? "on" : "off")
         default:
             return .fail("\(name): unknown action '\(args[0])' (on, off, toggle, status)", code: 2)
         }
         set(want)
         reconcile()
-        return .ok((want ? "on" : "off") + " until the app quits" + (blocked ? " (but mac-utils is running, so it isn't)" : ""))
+        return .ok((want ? "on" : "off") + " until the app quits")
     }
 }

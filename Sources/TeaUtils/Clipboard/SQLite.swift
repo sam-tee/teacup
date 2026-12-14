@@ -1,12 +1,12 @@
 import Foundation
 
-/// Minimal SQLite wrapper, copied from mac-utils: prepared statements with positional binds,
+/// Minimal SQLite wrapper: prepared statements with positional binds,
 /// row callbacks and transactions. One connection per instance, used from one thread.
 ///
 /// **The system SQLite, loaded at run time.** `import SQLite3` can't compile here: the nix
 /// SDK (`apple-sdk_27`) ships `SQLite3.modulemap` but neither `sqlite3.h` nor a
-/// `libsqlite3.tbd` to link against. mac-utils linked nixpkgs' SQLite statically instead;
-/// teacup takes the one macOS ships, `/usr/lib/libsqlite3.dylib`, through `dlopen`, so there's
+/// `libsqlite3.tbd` to link against. Rather than link nixpkgs' SQLite statically, teacup
+/// takes the one macOS ships, `/usr/lib/libsqlite3.dylib`, through `dlopen`, so there's
 /// no new dependency. The functions below are declared by hand from `sqlite3.h`; the C ABI
 /// is stable, and `ClipStoreTests` calls every one of them. None is variadic (those can't be
 /// called through a fixed-arity pointer on arm64): settings go through PRAGMAs.
