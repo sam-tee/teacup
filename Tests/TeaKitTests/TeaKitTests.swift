@@ -43,6 +43,42 @@ import Testing
     }
 }
 
+/// Which app runs `[keybinds]` when the split pair shares a config (design 2.4).
+@Suite struct KeybindsRunnerTests {
+    private func runner(_ app: AppSpec, own: String, _ running: [String]) -> RunningTeaApp? {
+        keybindsRunner(for: app, ownBundleID: own, ownPID: 1,
+                       running: running.enumerated().map { (bundleID: $1, pid: Int32($0 + 100)) })
+    }
+
+    @Test func utilsAppsRunThemAlways() {
+        #expect(runner(.teaUtils, own: "party.samtee.TeaUtils", ["party.samtee.TeaWM"]) == nil)
+        #expect(runner(.teacup, own: "party.samtee.Teacup", []) == nil)
+    }
+
+    @Test func teaWMDefersToTeaUtils() {
+        let r = runner(.teaWM, own: "party.samtee.TeaWM", ["party.samtee.MacUtils", "party.samtee.TeaUtils"])
+        #expect(r?.app == .teaUtils)
+        #expect(r?.description == "TeaUtils (pid 101)")
+        #expect(runner(.teaWM, own: "party.samtee.TeaWM.dev", ["party.samtee.TeaUtils.dev"])?.description == "TeaUtils Dev (pid 100)")
+    }
+
+    @Test func aLoneTeaWMRunsThem() {
+        #expect(runner(.teaWM, own: "party.samtee.TeaWM", []) == nil)
+        #expect(runner(.teaWM, own: "party.samtee.TeaWM", ["party.samtee.MacUtils"]) == nil)
+    }
+
+    /// A dev app reads dev-config.toml, an installed one ~/.config/teacup/config.toml.
+    @Test func onlyTheSameKindCounts() {
+        #expect(runner(.teaWM, own: "party.samtee.TeaWM.dev", ["party.samtee.TeaUtils"]) == nil)
+        #expect(runner(.teaWM, own: "party.samtee.TeaWM", ["party.samtee.TeaUtils.dev"]) == nil)
+    }
+
+    @Test func ignoresItself() {
+        let running = [(bundleID: "party.samtee.TeaUtils", pid: Int32(1))]
+        #expect(keybindsRunner(for: .teaWM, ownBundleID: "party.samtee.TeaWM", ownPID: 1, running: running) == nil)
+    }
+}
+
 @Suite struct PathTests {
     let home = URL(fileURLWithPath: "/Users/test", isDirectory: true)
 
@@ -58,6 +94,51 @@ import Testing
             == "/Users/test/.local/state/tea-wm/ctl.sock")
         #expect(Paths.socket(for: .teaWM, env: [:], home: home).path
             == "/Users/test/.local/state/tea-wm/ctl.sock")
+    }
+
+    /// One data directory for all three apps, so the clipboard history survives a switch
+    /// between them; the dev run points it at the checkout's .cache/.
+    @Test func dataIsShared() {
+        #expect(Paths.dataDir(env: [:], home: home).path == "/Users/test/.local/share/teacup")
+        #expect(Paths.dataDir(env: ["XDG_DATA_HOME": "/repo/.cache"], home: home).path == "/repo/.cache/teacup")
+        #expect(Paths.dataDir(env: ["XDG_DATA_HOME": "rel"], home: home).path == "/Users/test/.local/share/teacup")
+    }
+}
+
+/// Ported from mac-utils' ArgsTests: the scanner module commands (`clip`) use.
+@Suite struct ArgsScannerTests {
+    @Test func scans() throws {
+        var a = try Args(["--format", "rgb", "-n", "5", "--no-copy", "x", "--at=1,2"],
+                         valued: ["--format", "--count"], aliases: ["-n": "--count"])
+        let format = a.value("--format"), at = a.value("--at"), count = a.value("--count")
+        let noCopy = a.flag("--no-copy")
+        #expect(format == "rgb")
+        #expect(at == "1,2")
+        #expect(count == "5")
+        #expect(noCopy)
+        #expect(a.positionals == ["x"])
+        try a.finish()
+    }
+
+    @Test func aliasesAndUnknown() throws {
+        var a = try Args(["-f", "hsl", "--bogus"], valued: ["--format"], aliases: ["-f": "--format"])
+        let format = a.value("--format")
+        #expect(format == "hsl")
+        #expect(throws: ArgsError.self) { try a.finish() }
+    }
+
+    @Test func trailingFlagAfterPositionals() throws {
+        var a = try Args(["select", "12", "--paste"], valued: ["--count"], aliases: ["-n": "--count"])
+        let paste = a.flag("--paste")
+        #expect(paste)
+        #expect(a.positionals == ["select", "12"])
+        try a.finish()
+    }
+
+    @Test func doubleDashEndsOptionsAndValuesAreRequired() throws {
+        let b = try Args(["--", "-n", "x"], valued: ["--count"], aliases: ["-n": "--count"])
+        #expect(b.positionals == ["-n", "x"])
+        #expect(throws: ArgsError.self) { try Args(["--count"], valued: ["--count"]) }
     }
 }
 

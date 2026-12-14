@@ -104,20 +104,24 @@ Rebuild on TeaKit in `TeaUtils`, copying from mac-utils where the code is good, 
 
 **Done when:** every section of [testing-stage-6.md](testing-stage-6.md) passes with `TeaUtils Dev` next to `TeaWM Dev`. In particular: Caps Lock's hold drives `super` bindings and `super` + wheel, before and after a sleep; quitting and a crash both leave `hidutil property --get UserKeyMapping` as it was; and starting mac-utils turns the utilities off without breaking its Caps Lock.
 
-### 6b. Clipboard history
+### 6b. Clipboard history (built; hand-testing next, testing-stage-6b)
 
-- History (SQLite), the popup with exact, fuzzy and regexp search, pinning, ignore rules, and `clip …` (today a placeholder).
-- Its hotkey (`ctrl-shift-v` in your setup) as a TeaKit binding, checked for clashes.
+- History (SQLite), the popup with exact, fuzzy and regexp search, pinning, ignore rules, and `clip …`.
+- Its hotkey (`ctrl-shift-v` in your setup) as a TeaKit binding, checked for clashes: `[clipboard] hotkey`, bound only while the utilities may run.
+- `clip import-mac-utils`, opt-in: reads a copy of mac-utils' database, never the database itself.
+- `[clipboard]`, typed, in `dev-config.toml`, the README and the nix-darwin module; the menu's *Clipboard History…*, *Record Clipboard* and *Ignore Next Copy*; `status` lines.
 
-**Done when:** a working day on the clipboard history of `TeaUtils Dev` (with mac-utils stopped) loses nothing you'd have found in mac-utils', and the history migrates from mac-utils' database, or you decide to start afresh.
+**Done when:** a working day on the clipboard history of `TeaUtils Dev` (with mac-utils stopped) loses nothing you'd have found in mac-utils', and the history migrates from mac-utils' database, or you decide to start afresh. [testing-stage-6b.md](testing-stage-6b.md) walks through both.
 
-### 6c. Colour picker, sleep suspend, launcher keybinds and the nix options
+### 6c. Colour picker, sleep suspend, launcher keybinds and the nix options (built; hand-testing next, testing-stage-6c)
 
-- Colour picker (`colour …`, Screen Recording) and sleep suspend (`suspend …`).
-- The launcher keys (`super-enter/e/b/t/z`) move into `[keybinds]`.
-- The remaining typed nix-darwin options, so dendrix can set everything it sets for mac-utils today.
+- Colour picker (`colour …`, the menu, `[colour] hotkey` = `ctrl-cmd-p`, Screen Recording never prompted for) and sleep suspend (`suspend …`, the menu's switch, `[suspend] hotkey`, an IOKit assertion). The toast's colour swatch is back.
+- `[cleaner] hotkey`, so every mac-utils `[hotkeys]` entry has its place, each in its utility's section, all checked for clashes and bound only while mac-utils isn't running.
+- The launcher keys (`super-enter/e/b/t/z`) can move into `[keybinds]`; `dev-config.toml` has them commented out while mac-utils runs. In the split pair, `TeaUtils.app` runs `[keybinds]`, and `TeaWM.app` only while it runs alone (design 2.4).
+- TeaKit: the HID gesture tap and MultitouchSupport run only while a module subscribes to gestures (the WM), so `TeaUtils.app` has neither (design 2.2).
+- Typed nix-darwin options for every section (`colour`, `suspend`, `cleaner.hotkey`), with the split pair's config also checked by Teacup's CLI so a clash across modules fails the build. [dendrix.md](dendrix.md) is the module to paste.
 
-**Done when:** `TeaUtils.app` does everything mac-utils does for you, and a dendrix config with `services.teacup` only builds and passes `config check`.
+**Done when:** `TeaUtils.app` does everything mac-utils does for you, and a dendrix config with `services.teacup` only builds and passes `config check` (the second half was checked with the module in [dendrix.md](dendrix.md), combined and split). [testing-stage-6c.md](testing-stage-6c.md) walks through the first, including a swipe-and-sleep check that the WM is unchanged.
 
 **Then the switch is yours to apply:** in dendrix, enable `services.teacup` with both modules (the combined `Teacup.app`, or `split = true` for the pair), remove `services.mac-utils`, and archive the mac-utils repo.
 

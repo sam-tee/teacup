@@ -68,16 +68,20 @@ public final class TeaHost {
     /// This app's own state directory (`$XDG_STATE_HOME/<cli>`), already created, owner-only.
     /// Modules keep their files here, e.g. the WM's `wm-layout.json`.
     public let stateDirectory: URL
+    /// `$XDG_DATA_HOME/teacup` (`Paths.dataDir`), shared by the three apps; not created until
+    /// a module writes there. The clipboard history lives here.
+    public let dataDirectory: URL
     private let store: ConfigStore
     private let rebuild: () -> Void
     private let setTitle: (String?) -> Void
 
-    init(input: InputCentre, warnings: WarningCentre, store: ConfigStore, stateDirectory: URL,
+    init(input: InputCentre, warnings: WarningCentre, store: ConfigStore, stateDirectory: URL, dataDirectory: URL,
          rebuildBindings: @escaping () -> Void, setStatusTitle: @escaping (String?) -> Void) {
         self.input = input
         self.warnings = warnings
         self.store = store
         self.stateDirectory = stateDirectory
+        self.dataDirectory = dataDirectory
         self.rebuild = rebuildBindings
         self.setTitle = setStatusTitle
     }

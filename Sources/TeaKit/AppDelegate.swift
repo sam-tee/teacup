@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let warnings = WarningCentre()
     private(set) lazy var host = TeaHost(
         input: input, warnings: warnings, store: store, stateDirectory: Paths.stateDir(for: spec),
+        dataDirectory: Paths.dataDir(),
         rebuildBindings: { [weak self] in self?.rebuildBindings() },
         setStatusTitle: { [weak self] in self?.setStatusTitle($0) }
     )
@@ -21,6 +22,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var server: IPCServer?
     private var signalSources: [DispatchSourceSignal] = []
     private var started = false
+    /// The app that runs `[keybinds]` instead of this one (`keybindsRunner`): TeaUtils next to
+    /// TeaWM. Looked at on launch and whenever a teacup app launches or quits.
+    private var keybindsElsewhere: RunningTeaApp?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var keybindsTimer: Timer?
     private lazy var commands: [String: ModuleCommand] =
         Dictionary(modules.flatMap(\.commands).map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
 
@@ -76,6 +82,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         store.onChange = { [weak self] in self?.problemsChanged() }
         warnings.onChange = { [weak self] in self?.problemsChanged() }
         input.onStateChange = { [weak self] in self?.inputStateChanged() }
+        keybindsElsewhere = findKeybindsRunner()
+        observeTeaApps()
         store.start()
 
         for module in modules { module.start(host: host) }
@@ -87,6 +95,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        for o in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(o) }
+        workspaceObservers = []
+        keybindsTimer?.invalidate()
+        keybindsTimer = nil
         server?.stop()
         input.stop()
         if started { for module in modules.reversed() { module.stop() } }
@@ -107,11 +119,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: Config
 
     /// Brings a config into force: TeaKit's `[keybinds]` first, then each module's bindings,
-    /// into one new table that replaces the old one in a single step.
+    /// into one new table that replaces the old one in a single step. `[keybinds]` only if
+    /// this app runs them (`keybindsRunner`); a clash with them is still a config problem.
     private func apply(_ config: TeaConfig) -> [String] {
         var registrar = BindingRegistrar()
-        for bind in config.keybinds {
-            registrar.register(binding: bind.combo, id: bind.id) { KeybindRunner.run(bind) }
+        if keybindsElsewhere == nil {
+            for bind in config.keybinds {
+                registrar.register(binding: bind.combo, id: bind.id) { KeybindRunner.run(bind) }
+            }
         }
         for module in modules { module.apply(config, bindings: &registrar) }
         input.setBindings(registrar.build())
@@ -155,6 +170,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notifier.update(store.problems.map { "config: \($0)" } + warnings.all.map(\.message))
     }
 
+    // MARK: Keybinds in the split pair
+
+    /// `quitting`: an app whose quit is being announced, in case it's still listed.
+    private func findKeybindsRunner(quitting: Int32? = nil) -> RunningTeaApp? {
+        guard !spec.modules.contains(.utils) else { return nil }
+        return keybindsRunner(for: spec, ownBundleID: Bundle.main.bundleIdentifier ?? spec.bundleID,
+                              ownPID: getpid(), running: runningTeaApps().filter { $0.pid != quitting })
+    }
+
+    /// TeaUtils starting or quitting next to TeaWM moves `[keybinds]` between them: looked at
+    /// when a teacup app launches or quits, and every 5 s in case that wasn't announced. Both
+    /// may register them for those few seconds at most; a session tap that matches a binding
+    /// swallows the key, so the other app's tap shouldn't see it, and one press should still
+    /// run one command (testing-stage-6c section 5 checks).
+    private func observeTeaApps() {
+        guard !spec.modules.contains(.utils) else { return }
+        let ws = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            workspaceObservers.append(ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard let id = app?.bundleIdentifier, AppSpec.forBundleID(id) != nil else { return }
+                let quitting = name == NSWorkspace.didTerminateApplicationNotification ? app?.processIdentifier : nil
+                MainActor.assumeIsolated { self?.recheckKeybinds(quitting: quitting) }
+            })
+        }
+        let t = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.recheckKeybinds() }
+        }
+        t.tolerance = 2
+        RunLoop.main.add(t, forMode: .common)
+        keybindsTimer = t
+    }
+
+    private func recheckKeybinds(quitting: Int32? = nil) {
+        let now = findKeybindsRunner(quitting: quitting)
+        guard now != keybindsElsewhere else { return }
+        keybindsElsewhere = now
+        log.notice("keybinds: \(now.map { "now run by \($0)" } ?? "run here again", privacy: .public)")
+        if started { rebuildBindings() }
+    }
+
+    /// For `status`.
+    private var keybindsDescription: String {
+        let n = store.config.keybinds.count
+        let count = "\(n) keybind\(n == 1 ? "" : "s")"
+        if let other = keybindsElsewhere { return "\(count), run by \(other), not here" }
+        return "\(count), run here"
+    }
+
     // MARK: No double running
 
     /// Asks LaunchServices which teacup apps are running. Every known bundle ID, installed and
@@ -163,12 +227,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// is listed; so is one started straight from its binary, because NSApplication registers
     /// it with LaunchServices as it starts.
     private func runningConflicts() -> [Conflict] {
-        let running = AppSpec.all.flatMap(\.bundleIDs).flatMap { id in
+        findConflicts(for: spec, ownPID: getpid(), running: runningTeaApps())
+    }
+
+    private func runningTeaApps() -> [(bundleID: String, pid: Int32)] {
+        AppSpec.all.flatMap(\.bundleIDs).flatMap { id in
             NSRunningApplication.runningApplications(withBundleIdentifier: id)
                 .filter { !$0.isTerminated }
                 .map { (bundleID: id, pid: $0.processIdentifier) }
         }
-        return findConflicts(for: spec, ownPID: getpid(), running: running)
     }
 
     /// Refuses to start: logs, tells a terminal if there is one, otherwise shows an alert, since
@@ -261,15 +328,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let binds = store.config.keybinds
         if binds.isEmpty {
             menu.addItem(disabled("No keybinds set"))
+        } else if let other = keybindsElsewhere {
+            // Their keys are TeaUtils'; a click here still runs one.
+            menu.addItem(disabled("Keys handled by \(other.app.name)\(other.bundleID.hasSuffix(AppSpec.devSuffix) ? " Dev" : "")"))
         }
         let active = Set(input.bindings.bindings.values.map(\.id))
         for bind in binds {
             var title = bind.command
             if title.count > 48 { title = String(title.prefix(47)) + "…" }
-            let mi = item(active.contains(bind.id) ? title : "⚠︎ " + title, #selector(runKeybind(_:)))
+            let ok = keybindsElsewhere != nil || active.contains(bind.id)
+            let mi = item(ok ? title : "⚠︎ " + title, #selector(runKeybind(_:)))
             mi.representedObject = bind.name
             mi.toolTip = "\(bind.combo.display)  \(bind.name)\n\(bind.command)"
-            Self.showShortcut(bind.combo, on: mi)
+            mi.showShortcut(bind.combo)
             menu.addItem(mi)
         }
         menu.addItem(.separator())
@@ -281,37 +352,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let name = sender.representedObject as? String,
               let bind = store.config.keybinds.first(where: { $0.name == name }) else { return }
         KeybindRunner.run(bind)
-    }
-
-    /// Purely informational: shows a global shortcut next to a menu item.
-    private static func showShortcut(_ combo: KeyCombo, on mi: NSMenuItem) {
-        mi.keyEquivalent = menuKeyEquivalent(combo.key)
-        var mask: NSEvent.ModifierFlags = []
-        if combo.modifiers.contains(.command) { mask.insert(.command) }
-        if combo.modifiers.contains(.control) { mask.insert(.control) }
-        if combo.modifiers.contains(.option) { mask.insert(.option) }
-        if combo.modifiers.contains(.shift) { mask.insert(.shift) }
-        mi.keyEquivalentModifierMask = mask
-    }
-
-    /// The character NSMenuItem draws for a key name (so ↩, ←, F5 etc. show up too).
-    private static func menuKeyEquivalent(_ key: String) -> String {
-        func fn(_ code: Int) -> String { String(Character(UnicodeScalar(UInt16(code))!)) }
-        switch key {
-        case "return": return "\r"
-        case "tab": return "\t"
-        case "space": return " "
-        case "delete": return "\u{8}"
-        case "escape": return "\u{1b}"
-        case "left": return fn(NSLeftArrowFunctionKey)
-        case "right": return fn(NSRightArrowFunctionKey)
-        case "up": return fn(NSUpArrowFunctionKey)
-        case "down": return fn(NSDownArrowFunctionKey)
-        default:
-            if key.count == 1 { return key }
-            if KeyCombo.isFunctionKey(key), let n = Int(key.dropFirst()), (1...20).contains(n) { return fn(NSF1FunctionKey + n - 1) }
-            return ""
-        }
     }
 
     @objc func openAccessibilitySettings() {
@@ -402,9 +442,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                          slowestCallbackMicroseconds: c.maxCallbackNs / 1000,
                          lastEventSecondsAgo: c.lastEventNs == 0 ? nil : (now &- c.lastEventNs) / 1_000_000_000,
                          bindings: table.count, subscribers: input.subscriberCount,
-                         gestures: input.gestureStats.summary),
+                         gestures: input.gestureSummary, keybinds: keybindsDescription),
             bindings: table.sorted.map { .init(id: $0.id, combo: $0.combo.display, command: keybindCommands[$0.id]) },
             warnings: warnings.all.map { .init(source: $0.source, message: $0.message) }
         )
+    }
+}
+
+public extension NSMenuItem {
+    /// Purely informational: shows a global shortcut (a key binding) next to the item.
+    func showShortcut(_ combo: KeyCombo) {
+        keyEquivalent = Self.keyEquivalent(for: combo.key)
+        var mask: NSEvent.ModifierFlags = []
+        if combo.modifiers.contains(.command) { mask.insert(.command) }
+        if combo.modifiers.contains(.control) { mask.insert(.control) }
+        if combo.modifiers.contains(.option) { mask.insert(.option) }
+        if combo.modifiers.contains(.shift) { mask.insert(.shift) }
+        keyEquivalentModifierMask = mask
+    }
+
+    /// The character NSMenuItem draws for a key name (so ↩, ←, F5 etc. show up too).
+    private static func keyEquivalent(for key: String) -> String {
+        func fn(_ code: Int) -> String { String(Character(UnicodeScalar(UInt16(code))!)) }
+        switch key {
+        case "return": return "\r"
+        case "tab": return "\t"
+        case "space": return " "
+        case "delete": return "\u{8}"
+        case "escape": return "\u{1b}"
+        case "left": return fn(NSLeftArrowFunctionKey)
+        case "right": return fn(NSRightArrowFunctionKey)
+        case "up": return fn(NSUpArrowFunctionKey)
+        case "down": return fn(NSDownArrowFunctionKey)
+        default:
+            if key.count == 1 { return key }
+            if KeyCombo.isFunctionKey(key), let n = Int(key.dropFirst()), (1...20).contains(n) { return fn(NSF1FunctionKey + n - 1) }
+            return ""
+        }
     }
 }

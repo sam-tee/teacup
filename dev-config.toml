@@ -9,7 +9,10 @@ super = "ctrl-cmd"         # as the real config sets it (design 2.2)
 
 [keybinds]
 # Safe, observable test keys. Nothing mac-utils binds (ctrl-shift-v, ctrl-cmd-p,
-# ctrl-cmd-enter/e/b/t/z), so TeaWM Dev can run next to it. The utilities bind no keys.
+# ctrl-cmd-enter/e/b/t/z), so TeaWM Dev can run next to it. The utilities' hotkeys
+# ([clipboard] ctrl-shift-v and [colour] ctrl-cmd-p, as mac-utils has them) are bound only
+# while mac-utils isn't running. In the split pair TeaUtils Dev runs these, and TeaWM Dev only
+# while TeaUtils Dev isn't running (`status` says which).
 #
 # The dev script sets XDG_STATE_HOME to the checkout's .cache/, and keybinds run with the
 # app's environment, so this lands in .cache/keybind-fired. ($PWD would be your home
@@ -17,6 +20,22 @@ super = "ctrl-cmd"         # as the real config sets it (design 2.2)
 super-shift-f12 = 'date >> "$XDG_STATE_HOME/keybind-fired"'
 # Its output goes to the log: /usr/bin/log stream --predicate 'category == "keybinds"'
 super-shift-f11 = 'echo "keybind output goes to the log"; echo "and so does stderr" >&2'
+# Screenshots. The WM's super-shift-3/4 (move-to-workspace) shadow macOS's ⌃⌘⇧3/4 when
+# super is ctrl-cmd, so these stand in: an area to the clipboard (as ⌃⌘⇧4 does), and the
+# screenshot toolbar (⌘⇧5). screencapture runs as the app that runs keybinds, so it needs
+# Screen Recording for that app (TeaUtils Dev in the pair; the colour picker needs it too).
+super-s = "screencapture -i -c"
+super-shift-s = "open -a Screenshot"
+# Your launcher keys (dendrix sets them for mac-utils). Commented out: mac-utils binds the same
+# keys through Carbon, and a teacup binding swallows its keys before Carbon sees them, so with
+# these live, TeaWM Dev next to mac-utils would take them over. Uncomment them only while
+# mac-utils is stopped (docs/testing-stage-6c.md section 6), and comment them out again before
+# starting it.
+super-enter = "open -a Ghostty"
+super-e = "open -a Finder"
+super-b = "open -a Helium"
+super-t = 'open -a "T3 Code (Beta)"'
+super-z = "open -a Zed"
 
 # The window manager, as the real setup has it (Paneru's settings and vars/workspaces.nix).
 [wm]
@@ -76,6 +95,25 @@ workspace = 5
 # The utilities (roadmap step 6), as dendrix sets them for mac-utils. Only for a dev app with
 # the utilities in it (`.#dev-utils`, `.#dev`), and only with mac-utils stopped: next to it
 # they stay off (docs/testing-stage-6.md). TeaWM Dev skips these sections.
+[clipboard]
+enabled = true
+hotkey = "ctrl-shift-v"    # mac-utils' [hotkeys] clipboard
+history_size = 200
+poll_interval = 0.5
+store_images = true
+store_files = true
+max_item_mb = 20
+search_mode = "fuzzy"
+ignore_apps = []
+ignore_regex = []
+ignore_types = [
+  "com.agilebits.onepassword",
+  "com.typeit4me.clipping",
+  "de.petermaurer.TransientPasteboardType",
+  "Pasteboard generator type",
+  "net.antelle.keeweb",
+]
+
 [caps_lock]
 enabled = true
 tap = "escape"
@@ -88,3 +126,12 @@ reverse_mouse = true       # mac-utils' default, which you never switched off
 [cleaner]
 timeout = 60
 exit_hold = 2
+hotkey = ""               # mac-utils' [hotkeys] cleaner: none
+
+[colour]
+format = "hex"
+hotkey = "ctrl-cmd-p"     # mac-utils' [hotkeys] colour; super-p here
+
+[suspend]
+prevent_display_sleep = true
+hotkey = ""               # mac-utils' [hotkeys] suspend: none

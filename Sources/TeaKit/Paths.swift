@@ -25,6 +25,17 @@ public enum Paths {
             .appending(path: app.cliName, directoryHint: .isDirectory)
     }
 
+    /// `$XDG_DATA_HOME/teacup`: data that should outlive a crash or a switch between the
+    /// apps, such as the clipboard history. Shared by all three, like the config: only one app
+    /// at a time may run a given module (design 2.4), so a switch from TeaUtils.app to
+    /// Teacup.app keeps the history. Not created here; whoever writes there first does,
+    /// owner-only.
+    public static func dataDir(env: [String: String] = ProcessInfo.processInfo.environment,
+                               home: URL = Paths.home) -> URL {
+        xdgBase("XDG_DATA_HOME", default: ".local/share", env: env, home: home)
+            .appending(path: configName, directoryHint: .isDirectory)
+    }
+
     public static func socket(for app: AppSpec, env: [String: String] = ProcessInfo.processInfo.environment,
                               home: URL = Paths.home) -> URL {
         stateDir(for: app, env: env, home: home).appending(path: "ctl.sock")

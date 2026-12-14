@@ -33,6 +33,62 @@ public func dropSystemArguments(_ argv: [String]) -> [String] {
     argv.filter { !$0.hasPrefix("-psn_") && !$0.hasPrefix("-NS") }
 }
 
+/// Tiny argument scanner for module commands: `--name value`, `--name=value`, boolean flags
+/// and positionals; `--` ends the options. Copied from mac-utils.
+public struct Args {
+    public private(set) var positionals: [String] = []
+    private var options: [String: String] = [:]
+    private var flags: Set<String> = []
+    private var consumed: Set<String> = []
+
+    /// `valued` lists options that take a value; `aliases` maps short names to them, e.g.
+    /// `["-n": "--count"]`.
+    public init(_ argv: [String], valued: Set<String> = [], aliases: [String: String] = [:]) throws {
+        var i = 0
+        while i < argv.count {
+            var a = argv[i]
+            if a == "--" {
+                positionals += argv[(i + 1)...]
+                break
+            }
+            if let full = aliases[a] { a = full }
+            if a.hasPrefix("--") {
+                if let eq = a.firstIndex(of: "=") {
+                    options[String(a[..<eq])] = String(a[a.index(after: eq)...])
+                } else if valued.contains(a) {
+                    guard i + 1 < argv.count else { throw ArgsError(message: "\(a) needs a value") }
+                    options[a] = argv[i + 1]
+                    i += 1
+                } else {
+                    flags.insert(a)
+                }
+            } else {
+                positionals.append(a)
+            }
+            i += 1
+        }
+    }
+
+    public mutating func flag(_ name: String) -> Bool {
+        consumed.insert(name)
+        return flags.contains(name)
+    }
+
+    public mutating func value(_ name: String) -> String? {
+        consumed.insert(name)
+        return options[name]
+    }
+
+    /// Options or flags that were given but never asked for.
+    public var unknown: [String] {
+        (Array(flags) + Array(options.keys)).filter { !consumed.contains($0) }.sorted()
+    }
+
+    public mutating func finish() throws {
+        if let u = unknown.first { throw ArgsError(message: "unknown option \(u)") }
+    }
+}
+
 public struct ArgsError: Error, CustomStringConvertible {
     public let message: String
     public init(message: String) { self.message = message }

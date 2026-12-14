@@ -81,6 +81,29 @@ private let teaUtils = ConfigSchema(modules: [.utils], sections: utilsSections)
         #expect(config.keybinds[1].id == "keybinds.super-shift-f12")
     }
 
+    /// dendrix's launcher keys for mac-utils, as nix-darwin's TOML generator writes them
+    /// (basic strings, `"` escaped), and as you'd write them by hand.
+    @Test func launcherKeybinds() throws {
+        let r = teacup.parse(#"""
+        [keys]
+        super = "ctrl-cmd"
+
+        [keybinds]
+        super-b = "open -a Helium"
+        super-e = "open -a Finder"
+        super-enter = "open -a Ghostty"
+        super-t = "open -a \"T3 Code (Beta)\""
+        "super-z" = 'open -a Zed'
+        """#)
+        #expect(r.problems == [])
+        let config = try #require(r.config)
+        #expect(config.keybinds.map(\.name) == ["super-b", "super-e", "super-enter", "super-t", "super-z"])
+        #expect(config.keybinds[2].combo.key == "return")
+        #expect(config.keybinds[2].combo.display == "⌃⌘↩")
+        #expect(config.keybinds[3].command == #"open -a "T3 Code (Beta)""#)
+        #expect(config.keybinds.allSatisfy { $0.combo.modifiers == [.control, .command] })
+    }
+
     @Test func badSuperIsAProblemAndFallsBack() {
         let r = teacup.parse("""
         [keys]

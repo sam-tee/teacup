@@ -14,6 +14,14 @@ import os
 ///    taps, so every other HID tap has run first: Caps Lock's (TeaUtils, in this app or
 ///    another) has added its hold modifiers, and `super` + scroll sees them.
 ///
+/// The gesture tap and the trackpad (MultitouchSupport) run **only while some module
+/// subscribes** (the WM, while it runs): a process with the utilities alone has no gesture
+/// tap, reads no trackpad frames, and its wake rebuilds, re-attaches and health checks of them
+/// do nothing. They start once the session tap is in and a subscriber is there, whichever
+/// comes second, and stop when the last one unsubscribes. Resubscribing with the same id (the
+/// WM does on every reload and check) changes nothing. Reverse mouse scroll doesn't need
+/// them: the scroll rewriter is on the session tap.
+///
 /// Order, whichever apps the modules run in: HID taps (Caps Lock, then the WM swallowing
 /// swipe scrolling and `super` + scroll), then the session tap (key bindings, then the scroll
 /// rewriter). So the WM always sees a scroll's deltas as macOS made them, never reversed, and
@@ -66,6 +74,10 @@ public final class InputCentre {
     private var multitouchDevices = 0
     private var multitouchWatcher: MultitouchDeviceWatcher?
     private var reattachWork: DispatchWorkItem?
+    /// The gesture tap and multitouch have been started for the subscribers, and not stopped
+    /// since (see the type comment). What runs while it's true is exactly what ran before
+    /// step 6c, when they always did.
+    private var gestureInput = false
     private var pollTimer: Timer?
     private var healthTimer: Timer?
     private var wakeObserver: NSObjectProtocol?
@@ -134,6 +146,7 @@ public final class InputCentre {
             $0.wantsSamples = wanted
             $0.wantsPointer = pointer
         }
+        updateGestureInput()
     }
 
     fileprivate func deliver(_ sample: InputSample) {
@@ -262,13 +275,50 @@ public final class InputCentre {
     /// decoded with no fingers. A fresh tap is cheap: rebuild it on wake and again shortly
     /// after, in case the trackpad came back late.
     private func rebuildGestureTap(_ reason: String) {
-        guard tap != nil else { return }
+        guard tap != nil, gestureInput else { return }
         removeGestureTap()
         if installGestureTap() {
             inputLog.info("gesture tap rebuilt (\(reason, privacy: .public))")
         } else {
             inputLog.error("could not rebuild the gesture tap (\(reason, privacy: .public)); the health check retries")
         }
+    }
+
+    // MARK: Only when wanted
+
+    /// Starts the gesture tap and multitouch once the session tap is in and some module has
+    /// subscribed, and stops them when none has. Called on every (un)subscribe and from
+    /// `install()`; idempotent, so the WM resubscribing changes nothing.
+    private func updateGestureInput() {
+        if subscribers.isEmpty {
+            // Also after the paths that tear the session tap down, which leave multitouch
+            // attached (as they always have) until the next install.
+            if gestureInput || multitouchWatcher != nil { stopGestureInput() }
+        } else if tap != nil, !gestureInput {
+            startGestureInput()
+        }
+    }
+
+    /// What `install()` did unconditionally before step 6c, in the same order.
+    private func startGestureInput() {
+        gestureInput = true
+        if !installGestureTap() {
+            inputLog.error("could not create the gesture tap; the health check retries")
+        }
+        startMultitouch()
+        inputLog.info("gesture tap and trackpad started (subscribers: \(self.subscribers.keys.sorted().joined(separator: ", "), privacy: .public))")
+    }
+
+    private func stopGestureInput() {
+        gestureInput = false
+        stopMultitouch()
+        removeGestureTap()
+        inputLog.info("gesture tap and trackpad stopped: no module subscribes to gestures or scrolling")
+    }
+
+    /// For `status`: what the gesture tap has seen, or that there is none.
+    public var gestureSummary: String {
+        gestureInput ? gestureStats.summary : "off: no module takes gestures or scrolling (no gesture tap; the trackpad isn't read)"
     }
 
     // MARK: Multitouch
@@ -352,6 +402,7 @@ public final class InputCentre {
         wakeRebuild = nil
         stopMultitouch()
         removeGestureTap()
+        gestureInput = false
         tap?.stop()
         tap = nil
         state = .notStarted
@@ -388,10 +439,9 @@ public final class InputCentre {
             return
         }
         tap = t
-        if !installGestureTap() {
-            inputLog.error("could not create the gesture tap; the health check retries")
-        }
-        startMultitouch()
+        // The gesture tap and the trackpad, if a module has subscribed already (the WM does in
+        // its start, which comes first); otherwise when one does.
+        updateGestureInput()
         pollTimer?.invalidate()
         pollTimer = nil
         startHealthChecks()
@@ -421,7 +471,7 @@ public final class InputCentre {
                 guard let self else { return }
                 self.checkHealth("after wake")
                 self.rebuildGestureTap("wake")
-                if self.multitouchDevices > 0 || Multitouch.shared != nil { self.scheduleReattach("wake") }
+                if self.gestureInput, self.multitouchDevices > 0 || Multitouch.shared != nil { self.scheduleReattach("wake") }
                 self.wakeRebuild?.cancel()
                 let again = DispatchWorkItem { [weak self] in
                     MainActor.assumeIsolated { self?.rebuildGestureTap("3 s after wake") }
@@ -450,6 +500,8 @@ public final class InputCentre {
         guard AXIsProcessTrusted() else {
             inputLog.warning("Accessibility was revoked (\(reason, privacy: .public)); removing the input tap until it is granted again")
             removeGestureTap()
+            // install() starts it again, with multitouch, as it always has.
+            gestureInput = false
             tap.stop()
             self.tap = nil
             healthTimer?.invalidate()
@@ -457,7 +509,7 @@ public final class InputCentre {
             install()
             return
         }
-        if !gestureTapEnabled {
+        if gestureInput, !gestureTapEnabled {
             if let gesturePort, CFMachPortIsValid(gesturePort) {
                 CGEvent.tapEnable(tap: gesturePort, enable: true)
             }
@@ -475,6 +527,7 @@ public final class InputCentre {
         }
         inputLog.info("input tap would not re-enable (\(reason, privacy: .public)); recreating it")
         removeGestureTap()
+        gestureInput = false
         tap.stop()
         self.tap = nil
         install()
@@ -489,7 +542,7 @@ public final class InputCentre {
         case .waitingForAccessibility: "waiting for Accessibility (checking every \(Int(Self.accessibilityPoll)) s)"
         case .enabled:
             (tap?.isEnabled == false ? "NOT ENABLED (re-enabling)" : "enabled")
-                + (gestureTapEnabled ? "" : "; gesture tap NOT ENABLED (rebuilding)")
+                + (!gestureInput ? "; no gesture tap (nothing subscribes)" : gestureTapEnabled ? "" : "; gesture tap NOT ENABLED (rebuilding)")
         case .disabled: "disabled by macOS (retrying)"
         case .failed: "could not be created (retrying)"
         }

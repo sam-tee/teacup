@@ -39,6 +39,8 @@ struct StatusReport: Codable {
         var bindings: Int
         var subscribers: Int
         var gestures: String?
+        /// How many `[keybinds]`, and which app runs them (TeaUtils, in the split pair).
+        var keybinds: String?
     }
 
     struct BindingInfo: Codable {
@@ -104,6 +106,7 @@ struct StatusReport: Codable {
         }
         if let g = input.gestures { row("  gestures", g) }
         row("  bindings", "\(input.bindings)")
+        if let k = input.keybinds { row("  keybinds", k) }
         row("  subscribers", "\(input.subscribers) (gestures, scrolling and pointer)")
         if !bindings.isEmpty {
             let width = bindings.map(\.combo.count).max() ?? 0

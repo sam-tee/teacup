@@ -94,3 +94,35 @@ public func findConflicts(for app: AppSpec, ownPID: Int32, running: [(bundleID: 
         return Conflict(bundleID: entry.bundleID, pid: entry.pid, app: other, shared: shared)
     }
 }
+
+/// Another running teacup app, for messages: "TeaUtils Dev (pid 123)".
+public struct RunningTeaApp: Equatable, Sendable, CustomStringConvertible {
+    public let bundleID: String
+    public let pid: Int32
+    public let app: AppSpec
+
+    public var description: String {
+        "\(app.name)\(bundleID.hasSuffix(AppSpec.devSuffix) ? " Dev" : "") (pid \(pid))"
+    }
+}
+
+/// Which app runs `[keybinds]` when the split pair shares a config (design 2.4): the running
+/// app that runs them instead of `app`, or nil if `app` runs them itself.
+///
+/// An app with the utilities always runs them: they were mac-utils', and `TeaUtils.app` is
+/// also used on its own next to another window manager. `TeaWM.app` runs them only while no
+/// app with the utilities runs next to it, so a lone `TeaWM.app` still has them, and the pair
+/// never registers them twice. Only apps of the same kind count, installed or dev: a dev app
+/// reads `dev-config.toml` and an installed one `~/.config/teacup/config.toml`, so their
+/// keybinds differ.
+public func keybindsRunner(for app: AppSpec, ownBundleID: String, ownPID: Int32,
+                           running: [(bundleID: String, pid: Int32)]) -> RunningTeaApp? {
+    guard !app.modules.contains(.utils) else { return nil }
+    let dev = ownBundleID.hasSuffix(AppSpec.devSuffix)
+    return running.lazy.compactMap { entry -> RunningTeaApp? in
+        guard entry.pid != ownPID, entry.bundleID.hasSuffix(AppSpec.devSuffix) == dev,
+              let other = AppSpec.forBundleID(entry.bundleID), other.modules.contains(.utils)
+        else { return nil }
+        return RunningTeaApp(bundleID: entry.bundleID, pid: entry.pid, app: other)
+    }.first
+}
