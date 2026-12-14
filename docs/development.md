@@ -55,7 +55,7 @@ The dev apps' config. It sets `super = "ctrl-cmd"`, two test keybinds (`super-sh
 
 ## Continuous integration
 
-The repository lives on [git.samtee.uk](https://git.samtee.uk/Cuppa/teacup), and a forgejo push mirror copies every branch and tag to GitHub, where the workflows in `.github/workflows/` run. Nothing is pushed back.
+The repository lives on [git.samtee.uk](https://git.samtee.uk/Cuppa/teacup), and a forgejo push mirror copies every branch and tag to GitHub, where the workflows in `.github/workflows/` run. Nothing is pushed back. Forgejo runs none of them: it only reads `.github/workflows/` when `.forgejo/workflows/` is missing, and that directory holds just a README.
 
 `ci.yml` runs on every push to `main` and on pull requests opened on GitHub. On an Apple silicon runner (`macos-26`; nixpkgs' Swift toolchain needs macOS 26 or later to build on) it installs nix and runs `nix build .#all` (all three apps and every test) and `nix flake check` (each package, the spikes and shellcheck on the scripts). The Swift toolchain and the macOS SDK come ready-built from cache.nixos.org, so only teacup itself is compiled. A new push cancels the run it replaces.
 
@@ -130,6 +130,7 @@ A *Developer ID Application* certificate needs the paid Apple Developer Program:
 | `nix/` | The package (`package.nix`), the app bundles (`app.nix`) and the [nix-darwin module](nix-darwin.md) (`darwin-module.nix`). |
 | `scripts/` | Bundling, signing and installing, the dev run, release packaging (`release.sh`), the import check and the icon build. |
 | `.github/workflows/` | CI and releases, run on the GitHub mirror. See [Releasing](#releasing). |
+| `.forgejo/workflows/` | Deliberately empty of workflows, so forgejo skips `.github/workflows/`. |
 | `Resources/` | `Info.plist` and the app icon. |
 | `spikes/` | Small throwaway programs used to check macOS behaviour before building on it. Not part of the apps. |
 
