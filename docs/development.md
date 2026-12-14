@@ -57,7 +57,7 @@ The dev apps' config. It sets `super = "ctrl-cmd"`, two test keybinds (`super-sh
 
 The repository lives on [git.samtee.uk](https://git.samtee.uk/Cuppa/teacup), and a forgejo push mirror copies every branch and tag to GitHub, where the workflows in `.github/workflows/` run. Nothing is pushed back.
 
-`ci.yml` runs on every push to `main` and on pull requests opened on GitHub. On an Apple silicon runner (`macos-15`) it installs nix and runs `nix build .#all` (all three apps and every test) and `nix flake check` (each package, the spikes and shellcheck on the scripts). The Swift toolchain and the macOS SDK come ready-built from cache.nixos.org, so only teacup itself is compiled. A new push cancels the run it replaces.
+`ci.yml` runs on every push to `main` and on pull requests opened on GitHub. On an Apple silicon runner (`macos-26`; nixpkgs' Swift toolchain needs macOS 26 or later to build on) it installs nix and runs `nix build .#all` (all three apps and every test) and `nix flake check` (each package, the spikes and shellcheck on the scripts). The Swift toolchain and the macOS SDK come ready-built from cache.nixos.org, so only teacup itself is compiled. A new push cancels the run it replaces.
 
 ## Releasing
 

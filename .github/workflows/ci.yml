@@ -18,8 +18,9 @@ concurrency:
 jobs:
   build:
     name: Build and test
-    # Apple silicon. The apps need macOS 15 or later.
-    runs-on: macos-15
+    # Apple silicon, macOS 26: nixpkgs' Swift toolchain (its test macros) needs macOS 26 or
+    # later to build on, although the apps themselves target macOS 15.
+    runs-on: macos-26
     # The toolchain comes from cache.nixos.org (about 1.7 GiB); the build and tests take
     # minutes. Hitting this means something is building the toolchain from source.
     timeout-minutes: 60

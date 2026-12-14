@@ -19,7 +19,7 @@ teacup comes as one app, **Teacup.app**, or as **TeaWM.app** (window manager onl
 ## Requirements
 
 - A Mac with Apple silicon, running macOS 15 or later.
-- To build it yourself (not needed for a [release](docs/getting-started.md#install-a-release)): [Nix](https://nixos.org/download) with flakes enabled, and an *Apple Development* signing identity (free with an Apple ID, from Xcode › Settings › Accounts), so macOS keeps teacup's permissions across updates.
+- To build it yourself (not needed for a [release](docs/getting-started.md#install-a-release)): macOS 26 or later, [Nix](https://nixos.org/download) with flakes enabled, and an *Apple Development* signing identity (free with an Apple ID, from Xcode › Settings › Accounts), so macOS keeps teacup's permissions across updates.
 - For the window manager: *Displays have separate Spaces* on, *Drag windows to screen edges to tile* off, and macOS's own three-finger swipes off. See [Requirements](docs/getting-started.md#requirements).
 
 ## Getting started

@@ -9,6 +9,7 @@ This guide takes you from nothing to a running teacup: what you need, how to ins
 
 To [install a release](#install-a-release), that's all. To build teacup yourself, with nix-darwin or `nix run`, you also need:
 
+- **macOS 26 or later** to build on. nixpkgs' Swift toolchain needs it, although the apps it builds run on macOS 15.
 - **[Nix](https://nixos.org/download)** with flakes enabled. teacup is built and installed with nix.
 - **A code-signing identity.** macOS only keeps an app's permissions across updates if it's signed by the same identity each time, so the installer signs teacup with your *Apple Development* certificate. A free Apple account is enough: in Xcode, open Settings › Accounts, add your Apple ID, and choose *Manage Certificates… › + › Apple Development*. To use another identity, set `TEACUP_SIGN_IDENTITY` to its name.
 
