@@ -1,13 +1,15 @@
 import AppKit
 
 /// Menubar icon: a teacup (bowl on the right, looped handle on the left), as a template
-/// image so it follows the menubar's appearance.
+/// image so it follows the menubar's appearance. Steaming while a module says so (sleep
+/// suspend is on).
 enum StatusIcon {
     static let size = NSSize(width: 20, height: 18)
 
-    static func image(accessibilityDescription: String) -> NSImage {
+    static func image(steaming: Bool = false, accessibilityDescription: String) -> NSImage {
         let image = NSImage(size: size, flipped: false) { _ in
             drawCup()
+            if steaming { drawSteam() }
             return true
         }
         image.isTemplate = true
@@ -26,6 +28,36 @@ enum StatusIcon {
     private static func drawCup() {
         NSColor.black.setFill()
         cupPath().fill()
+    }
+
+    private static func drawSteam() {
+        NSColor.black.setStroke()
+        steamPath().stroke()
+    }
+
+    /// Three S-shaped wisps rising from the bowl, in the space above the rim. Kept inside the
+    /// canvas (round caps included) so the status item doesn't change size when it steams.
+    static func steamPath() -> NSBezierPath {
+        let width: CGFloat = 1
+        let bottom = cupTop + 1.5
+        let top = size.height - width / 2 - 0.1
+        let sway: CGFloat = 1.1 // control-point offset; the wisp itself bends about half this
+        // Centred on half-points so a 1pt stroke fills whole pixels at 1x (non-Retina displays).
+        let middle = bowlCentre.rounded(.down) + 0.5
+        let path = NSBezierPath()
+        path.lineWidth = width
+        path.lineCapStyle = .round
+        // The middle wisp a little taller than the outer two.
+        for (dx, drop): (CGFloat, CGFloat) in [(-3, 0.9), (0, 0), (3, 0.9)] {
+            let x = middle + dx
+            let end = top - drop
+            let h = end - bottom
+            path.move(to: NSPoint(x: x, y: bottom))
+            path.curve(to: NSPoint(x: x, y: end),
+                       controlPoint1: NSPoint(x: x + sway, y: bottom + h * 0.4),
+                       controlPoint2: NSPoint(x: x - sway, y: bottom + h * 0.6))
+        }
+        return path
     }
 
     /// The cup outline as one path: bowl, handle and the hole in the handle. Also the source of

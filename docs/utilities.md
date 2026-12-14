@@ -124,5 +124,6 @@ Picks a colour from anywhere on screen. Press ⌃⌘P (`[colour] hotkey`), choos
 Keeps your Mac awake, as `caffeinate` does. Switch it on with *Suspend Sleep* in the menu, `teacup suspend on`, or a hotkey you set in `[suspend] hotkey`.
 
 - By default it keeps the display awake too. With `[suspend] prevent_display_sleep = false`, only the Mac stays awake and the display may sleep.
+- While it's on, steam rises from the cup in the menubar.
 - It's off every time the app starts, and lets go when switched off or when the app quits.
 - `pmset -g assertions` shows it as `teacup: sleep suspended`.

@@ -162,6 +162,7 @@ public final class UtilsModule: NSObject, TeaModule {
         cleaner?.stop(.cancelled)
         picker.cancel()
         suspend.set(false)
+        host?.setStatusSteaming(false)
         panel?.close()
         clipboard?.stop()
         host?.input.setScrollRewriter(nil)
@@ -177,6 +178,8 @@ public final class UtilsModule: NSObject, TeaModule {
         capsLock.set(capsOn ? capsSettings : nil)
         host.input.setScrollRewriter(scrollOn ? reverser.rewriter : nil)
         if !suspend.set(suspendWanted) { suspendWanted = false }
+        // What's held, not what was asked for: a failed assertion mustn't show steam.
+        host.setStatusSteaming(suspend.isOn)
         clipboard.apply(clipSettings)
         if clipRuns {
             clipboard.start()
