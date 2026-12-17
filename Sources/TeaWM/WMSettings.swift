@@ -87,6 +87,7 @@ public struct WMSettings: Equatable, Sendable {
         if let v = r.double("close_activation_window", in: 0 ... 5) { c.closeActivationWindow = v }
         if let v = r.double("quit_activation_window", in: 0 ... 5) { c.quitActivationWindow = v }
         if let v = r.bool("picture_in_picture_rule") { c.pictureInPictureRule = v }
+        if let v = r.bool("bitwarden_passkey_rule") { c.bitwardenPasskeyRule = v }
 
         r.table("swipe") { t in
             if let v = t.int("fingers", in: 3 ... 5) { s.swipeFingers = v }
@@ -238,6 +239,7 @@ public struct WMSettings: Equatable, Sendable {
         mouse_follows_focus = "lazy"    # "off", "lazy" (only if outside) or "always"
         follow_moved_window = true      # move-to-workspace takes you along
         picture_in_picture_rule = true  # PiP windows float on every workspace
+        bitwarden_passkey_rule = true   # Bitwarden browser passkey windows float
         # parking_sliver = 1            # points left on screen; macOS needs at least 1
         # close_activation_window = 0.3 # seconds after a close in which an app activation is macOS's
         # quit_activation_window = 1.5  # the same, if it emptied the workspace and nothing was pressed since; 0 is off

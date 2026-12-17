@@ -357,6 +357,21 @@ import Testing
         #expect(h.info(1)?.isSticky == false)
     }
 
+    @Test func bitwardenPasskeyFloats() {
+        var h = Harness()
+        h.open(1, bundle: "net.imput.helium", title: "Bitwarden")
+        #expect(h.info(1)?.layout == .floating)
+        #expect(h.info(1)?.isSticky == false)
+    }
+
+    @Test func theBitwardenPasskeyRuleCanBeTurnedOff() {
+        var config = WMConfig()
+        config.bitwardenPasskeyRule = false
+        var h = Harness(config)
+        h.open(1, bundle: "net.imput.helium", title: "Bitwarden")
+        #expect(h.info(1)?.layout == .tiled)
+    }
+
     @Test func aTileRuleOverridesAutoFloat() {
         var config = WMConfig()
         config.rules = [WMRule(bundleID: "com.mitchellh.ghostty", layout: .tile)]

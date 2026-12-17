@@ -136,6 +136,11 @@
         default = true;
         description = "The built-in rule that floats picture-in-picture windows on every workspace.";
       };
+      bitwarden_passkey_rule = mkOption {
+        type = types.bool;
+        default = true;
+        description = "The built-in rule that floats Bitwarden passkey windows opened by the browser extension.";
+      };
       parking_sliver = mkOption {
         type = types.nullOr types.number;
         default = null;
