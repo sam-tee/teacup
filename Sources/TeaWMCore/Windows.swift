@@ -478,11 +478,23 @@ extension WMCore {
         case .sticky?:
             adoptFloatFrame(o, r)
         case .tiled(let n, let c, _)?:
+            // The user moved or resized it: put it back in its column, unless it was dropped
+            // on another display, in which case it joins the workspace shown there.
+            if requested == nil {
+                guard isShown(n) else { return }
+                if let target = workspace(holding: r), target != n {
+                    moveWindow(o, to: target, reason: .click)
+                } else {
+                    // Forget the frame last sent, so finish sends the column's frame again.
+                    sent[o] = nil
+                }
+                return
+            }
             // Too wide for its column: the window keeps its size, left-aligned, and the
             // column takes its real width so neighbours don't overlap it (3.4). Only a
             // read-back of the current request counts: a user resize of a tiled window
             // doesn't change the layout.
-            guard requested != nil, let target = sent[o], r.width > target.width + 1 else { return }
+            guard let target = sent[o], r.width > target.width + 1 else { return }
             withWorkspace(n) { $0.columns[c].forcedWidth = r.width.rounded() }
             // The window is already that wide where it is: don't send it the same frame.
             if let now = targetFrames[o], now.isClose(to: r) { sent[o] = now }

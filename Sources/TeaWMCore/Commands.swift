@@ -219,34 +219,53 @@ extension WMCore {
     mutating func moveFocused(to target: Int) {
         guard (1 ... Self.workspaceCount).contains(target), target != currentWorkspace,
               let f = focusedWindow, let w = windows[f], !w.isSticky else { return }
-        let n = currentWorkspace
+        moveWindow(f, to: target, reason: .command)
+    }
+
+    /// Moves `id` to workspace `target`: a lone tiled window takes its column (and width)
+    /// along, a stacked one gets a new column, and a floating one just changes workspace.
+    /// `followMovedWindow` switches to the target and focuses the window; otherwise the
+    /// window keeps focus on the target for when you go there, and the source picks another.
+    mutating func moveWindow(_ id: WindowID, to target: Int, reason: FocusReason) {
+        guard (1 ... Self.workspaceCount).contains(target), let w = windows[id], !w.isSticky,
+              let n = workspaceOf(id), n != target else { return }
+        let focusedHere = focusedWindow == id
+        let wasSourceFocus = wasFocused(id, on: n)
         var near: (column: Int, columnRemoved: Bool)?
-        switch locate(f) {
+        switch locate(id) {
         case .tiled(_, let c, _)?:
             // A lone window takes its column (and width) along; a stacked one gets a new column.
-            var col = ws(n).columns[c].windows.count == 1 ? ws(n).columns[c] : newColumn([f])
-            col.windows = [f]
+            var col = ws(n).columns[c].windows.count == 1 ? ws(n).columns[c] : newColumn([id])
+            col.windows = [id]
             col.activeRow = 0
             col.forcedWidth = nil
-            if let r = removeFromStrip(f) { near = (r.column, r.columnRemoved) }
+            if let r = removeFromStrip(id) { near = (r.column, r.columnRemoved) }
             insertColumn(col, into: target)
         case .floating?:
-            withWorkspace(n) { $0.floating.removeAll { $0 == f } }
-            withWorkspace(target) { $0.floating.append(f) }
+            withWorkspace(n) { $0.floating.removeAll { $0 == id } }
+            withWorkspace(target) { $0.floating.append(id) }
         default:
             return
         }
-        forgetFocus(f)
-        remember(f, on: target, onlyIfNone: false)
-        if config.followMovedWindow {
-            switchTo(target, reason: .command)
+        forgetFocus(id)
+        if target == currentWorkspace {
+            // Dragged onto the workspace you're on (from another display): focus it, like a click.
+            setFocus(id, reason: reason)
+            if !focusedHere { step.refocus = true }
         } else {
-            refocus(after: n, near: near)
+            remember(id, on: target, onlyIfNone: false)
+            if config.followMovedWindow {
+                switchTo(target, reason: reason)
+                setFocus(id, reason: reason)
+                if !focusedHere { step.refocus = true }
+            } else if wasSourceFocus {
+                refocus(after: n, near: near)
+            }
         }
         // A floating window going to a workspace on another display goes there too.
-        if screens.count > 1, case .floating(let m)? = locate(f), let from = screen(for: n), let to = screen(for: m),
-           let frame = windows[f]?.floatFrame, Displays.holder(of: frame, in: screens)?.key != to.key {
-            carryFloat(f, from: from, to: to, oldScreens: screens)
+        if screens.count > 1, case .floating(let m)? = locate(id), let from = screen(for: n), let to = screen(for: m),
+           let frame = windows[id]?.floatFrame, Displays.holder(of: frame, in: screens)?.key != to.key {
+            carryFloat(id, from: from, to: to, oldScreens: screens)
         }
     }
 

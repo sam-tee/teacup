@@ -447,8 +447,19 @@ final class AppWorker: @unchecked Sendable {
         // Drags send a stream of these: read once they settle a little.
         userFramePending.insert(id)
         guard userFrameTimer == nil else { return }
+        scheduleUserFrameRead()
+    }
+
+    private func scheduleUserFrameRead() {
         userFrameTimer = after(0.08) { [self] in
             userFrameTimer = nil
+            guard !userFramePending.isEmpty else { return }
+            // Read only once the mouse is up: a tiled window is snapped back after a drag,
+            // and moving it while the button is still down would fight the drag.
+            if CGEventSource.buttonState(.combinedSessionState, button: .left) {
+                scheduleUserFrameRead()
+                return
+            }
             let ids = userFramePending
             userFramePending = []
             var fullscreenFlipped = false
