@@ -369,6 +369,77 @@ private func warpsToDisplay(_ e: [Effect]) -> [ScreenID] {
     }
 }
 
+@Suite struct DisplayDragTests {
+    /// 1 and 2 side by side on the laptop (workspace 1); 3 on the external (workspace 2).
+    private func twoDisplays() -> Desk {
+        var d = Desk([lap, ext])
+        d.open(1)
+        d.open(2)
+        d.cmd("focus-display next")
+        d.open(3)
+        d.cmd("focus-display prev")
+        return d
+    }
+
+    @Test func aTiledWindowDroppedOnAnotherDisplayJoinsThatDisplaysWorkspace() {
+        var d = twoDisplays()
+        #expect(d.current == 1)
+        #expect(d.focused == 2)
+        #expect(d.columns(1) == [[1], [2]])
+        let e = d.send(.frameReported(2, rect(2000, 100, 800, 600), requested: nil))
+        #expect(d.current == 2) // followed the window to the external
+        #expect(d.shows == [1: 1, 2: 2])
+        #expect(d.columns(1) == [[1]])
+        #expect(d.columns(2) == [[3], [2]])
+        #expect(d.wm.window(2)?.workspace == 2)
+        #expect(d.wm.window(2)?.layout == .tiled)
+        #expect(d.focused == 2)
+        #expect(e.frames[1] == col(0, 1680))
+        #expect(e.frames[2] == rect(2960, 0, 1280, 1440))
+        #expect(e.frames[3] == rect(1680, 0, 1280, 1440))
+    }
+
+    @Test func aWindowDroppedMostlyOnItsOwnDisplaySnapsBack() {
+        var d = twoDisplays()
+        let before = d.frame(2)!
+        let e = d.send(.frameReported(2, rect(1200, 100, 800, 600), requested: nil))
+        #expect(d.current == 1)
+        #expect(d.columns(1) == [[1], [2]])
+        #expect(d.columns(2) == [[3]])
+        #expect(e.frames[2] == before)
+    }
+
+    @Test func aWindowDroppedOnTheCurrentDisplayFromAnotherDisplayIsFocused() {
+        var d = twoDisplays() // focused on workspace 1, the laptop's
+        let e = d.send(.frameReported(3, rect(200, 100, 800, 600), requested: nil))
+        #expect(d.current == 1)
+        #expect(d.shows == [1: 1, 2: 2])
+        #expect(d.columns(1) == [[1], [2], [3]])
+        #expect(d.columns(2).isEmpty)
+        #expect(d.focused == 3)
+        #expect(e.focused == [3])
+        #expect(e.warps.isEmpty)
+    }
+
+    @Test func aTiledWindowDroppedOnAnotherDisplayWithoutFollowingLeavesFocus() {
+        var c = WMConfig()
+        c.followMovedWindow = false
+        var d = Desk([lap, ext], c)
+        d.open(1)
+        d.open(2)
+        d.cmd("focus-display next")
+        d.open(3)
+        d.cmd("focus-display prev")
+        let e = d.send(.frameReported(2, rect(2000, 100, 800, 600), requested: nil))
+        #expect(d.current == 1)
+        #expect(d.shows == [1: 1, 2: 2])
+        #expect(d.columns(1) == [[1]])
+        #expect(d.columns(2) == [[3], [2]])
+        #expect(d.focused == 1)
+        #expect(e.focused == [1])
+    }
+}
+
 // MARK: - Pointer
 
 @Suite struct DisplayPointerTests {

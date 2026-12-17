@@ -235,6 +235,44 @@ import Testing
     }
 }
 
+@Suite struct DraggingTests {
+    @Test func draggingATiledWindowSnapsItBackToItsColumn() {
+        var h = Harness()
+        h.open(1)
+        h.open(2)
+        let before = h.frame(2)!
+        let e = h.send(.frameReported(2, rect(100, 100, 800, 600), requested: nil))
+        #expect(e.frames[2] == before)
+        #expect(h.columns() == [[1], [2]])
+        #expect(h.info(2)?.layout == .tiled)
+        #expect(h.focused == 2)
+    }
+
+    @Test func draggingAStackedTiledWindowSnapsItBackToItsRow() {
+        var h = Harness()
+        h.open(1)
+        h.open(2)
+        h.cmd("focus left")
+        h.cmd("consume")
+        #expect(h.columns() == [[1, 2]])
+        let before = h.frame(2)!
+        let e = h.send(.frameReported(2, rect(400, 600, 800, 300), requested: nil))
+        #expect(e.frames[2] == before)
+        #expect(h.columns() == [[1, 2]])
+        #expect(h.info(2)?.row == 1)
+    }
+
+    @Test func draggingAFloatingWindowStillMovesIt() {
+        var h = Harness()
+        h.open(1)
+        h.open(2, resizable: false, frame: rect(0, 0, 400, 300))
+        let e = h.send(.frameReported(2, rect(50, 60, 400, 300), requested: nil))
+        #expect(e.setFrames.isEmpty)
+        #expect(h.frame(2) == rect(50, 60, 400, 300))
+        #expect(h.info(2)?.layout == .floating)
+    }
+}
+
 @Suite struct FloatingTests {
     @Test func fixedSizeWindowsFloatAndOpenCentred() {
         var h = Harness()

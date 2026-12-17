@@ -166,8 +166,10 @@ import Testing
         let e = h.send(.frameReported(2, fullRequest, requested: fullRequest))
         #expect(e.setFrames.isEmpty)
         #expect(h.frame(2)?.width == 840)
-        // Dragging a tiled window wider doesn't change the layout either.
-        #expect(h.send(.frameReported(2, col(0, 1000), requested: nil)).setFrames.isEmpty)
+        // Dragging a tiled window wider doesn't change the layout: it snaps back.
+        let before = h.frame(2)
+        let drag = h.send(.frameReported(2, col(0, 1000), requested: nil))
+        #expect(drag.frames[2] == before)
         #expect(h.frame(2)?.width == 840)
     }
 }

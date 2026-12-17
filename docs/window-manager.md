@@ -33,7 +33,7 @@ Picture each workspace as a long horizontal **strip** of **columns**, wider than
 - **Columns don't have to fit:** once the strip is wider than the screen, new columns simply extend it. Columns scrolled out of view wait at the screen's edge as a thin sliver.
 - **Widths:** with the default `new_column_width = "auto"`, one column fills the screen, two get half each, and later ones open at half. `super-r` steps through the width presets (⅓, ½, ⅔ by default), `super-f` makes a column full width, and `super-shift-f` makes it fill the whole display, including the space the menu bar and Dock would take. A width you set yourself is never changed for you.
 - **Stacking:** a column can hold several windows, one above the other, at equal heights. `super-period` pulls the next column's window into the focused column, and `super-comma` pops the focused window out into a column of its own.
-- **Moving:** `super-shift-h` and `super-shift-l` move the focused column left and right. In a stacked column, `super-shift-j` and `super-shift-k` move the window down and up.
+- **Moving:** `super-shift-h` and `super-shift-l` move the focused column left and right. In a stacked column, `super-shift-j` and `super-shift-k` move the window down and up. Dragging a tiled window with the mouse snaps it back to its column; dropped on another display, it moves to the workspace shown there.
 - **Centring:** `super-m` puts the focused column in the middle of the screen.
 
 ## Workspaces
