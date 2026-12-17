@@ -74,6 +74,7 @@ private func binding(_ s: WMSettings, _ combo: String, superModifiers: KeyCombo.
         close_activation_window = 0.5
         quit_activation_window = 2
         picture_in_picture_rule = false
+        bitwarden_passkey_rule = false
 
         [wm.swipe]
         fingers = 4
@@ -99,7 +100,7 @@ private func binding(_ s: WMSettings, _ combo: String, superModifiers: KeyCombo.
         #expect(c.gaps == 8 && c.outerPadding == 4)
         #expect(!c.focusFollowsMouse && c.hoverDelay == 0.2)
         #expect(c.mouseFollowsFocus == .always && !c.followMovedWindow)
-        #expect(c.parkingSliver == 2 && c.closeActivationWindow == 0.5 && !c.pictureInPictureRule)
+        #expect(c.parkingSliver == 2 && c.closeActivationWindow == 0.5 && !c.pictureInPictureRule && !c.bitwardenPasskeyRule)
         #expect(c.quitActivationWindow == 2)
         #expect(st.swipeFingers == 4 && st.swipeDirection == .reversed && !st.swipePreview)
         #expect(!c.skipEmpty && c.wrap)

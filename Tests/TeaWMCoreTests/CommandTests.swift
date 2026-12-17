@@ -104,7 +104,8 @@ import Testing
         #expect(c.parkingSliver == 1)
         #expect(c.closeActivationWindow == 0.3 && c.quitActivationWindow == 1.5)
         #expect(c.pictureInPictureRule)
-        #expect(c.effectiveRules == [WMRule.pictureInPicture])
+        #expect(c.bitwardenPasskeyRule)
+        #expect(c.effectiveRules == [WMRule.pictureInPicture, WMRule.bitwardenPasskey])
         #expect(c.problems().isEmpty)
     }
 
@@ -143,6 +144,14 @@ import Testing
         }
         for title in ["Pictures", "Photos", "picture in picture"] {
             #expect(!pip.matches(facts(1, title: title)), "\(title)")
+        }
+    }
+
+    @Test func bitwardenPasskeyRuleMatchesTheExtensionWindow() {
+        let rule = WMRule.bitwardenPasskey
+        #expect(rule.matches(facts(1, bundle: "net.imput.helium", title: "Bitwarden")))
+        for title in ["Bitwarden Vault", "Bitwarden Passkey", "My Bitwarden", "Bitwarden — Helium"] {
+            #expect(!rule.matches(facts(1, bundle: "net.imput.helium", title: title)), "\(title)")
         }
     }
 

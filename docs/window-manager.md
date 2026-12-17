@@ -91,6 +91,7 @@ Some windows don't belong in the strip. They **float** above it instead, where y
 
 - Dialogs, sheets, panels and fixed-size windows float automatically.
 - Picture-in-picture video floats on every workspace (`picture_in_picture_rule`).
+- Bitwarden passkey windows opened by the browser extension float (`bitwarden_passkey_rule`).
 - `super-v` floats the focused window, or puts a floating one back into the strip.
 - A [rule](configuration.md#window-rules) can float, or tile, any app's windows, or make one *sticky* (shown on every workspace).
 

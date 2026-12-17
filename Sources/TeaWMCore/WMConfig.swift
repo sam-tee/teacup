@@ -141,7 +141,7 @@ public enum NativeFullscreenPolicy: String, Codable, CaseIterable, Sendable {
 
 /// One `[[wm.rules]]` entry (design 3.6). Every condition that is set must match. Actions
 /// from later rules override earlier ones, field by field, and the built-in picture-in-picture
-/// rule comes first, so a user rule can undo it.
+/// and Bitwarden passkey rules come first, so a user rule can undo them.
 public struct WMRule: Equatable, Sendable {
     /// Exact bundle ID.
     public var bundleID: String?
@@ -175,6 +175,11 @@ public struct WMRule: Equatable, Sendable {
     /// Paneru regex. Switched off with `WMConfig.pictureInPictureRule = false`.
     public static let pictureInPicture = WMRule(titlePattern: "Picture.*(in)?.*[Pp]icture",
                                                 layout: .float, sticky: true)
+
+    /// The built-in Bitwarden passkey rule: the browser extension's passkey prompt opens as a
+    /// standard window titled "Bitwarden", so it floats instead of taking a column.
+    /// Switched off with `WMConfig.bitwardenPasskeyRule = false`.
+    public static let bitwardenPasskey = WMRule(titlePattern: "^Bitwarden$", layout: .float)
 
     /// What's wrong with the rule, one line each, keyed by field name for `config check`
     /// (the adapter prefixes the rule's position, e.g. `wm.rules[2].title: …`).
@@ -250,6 +255,8 @@ public struct WMConfig: Equatable, Sendable {
     public var rules: [WMRule] = []
     /// The built-in picture-in-picture rule (`WMRule.pictureInPicture`).
     public var pictureInPictureRule = true
+    /// The built-in Bitwarden passkey rule (`WMRule.bitwardenPasskey`).
+    public var bitwardenPasskeyRule = true
 
     /// `[wm.pins]`: workspaces that always show on one display (design 4.6). A pinned
     /// workspace whose display isn't connected lives on the main display until it returns.
@@ -257,9 +264,10 @@ public struct WMConfig: Equatable, Sendable {
 
     public init() {}
 
-    /// Every rule in the order they're applied: the built-in one first.
+    /// Every rule in the order they're applied: the built-in ones first.
     public var effectiveRules: [WMRule] {
-        (pictureInPictureRule ? [WMRule.pictureInPicture] : []) + rules
+        (pictureInPictureRule ? [WMRule.pictureInPicture] : [])
+            + (bitwardenPasskeyRule ? [WMRule.bitwardenPasskey] : []) + rules
     }
 
     /// What's wrong with the settings, one line each, starting with the TOML key, for

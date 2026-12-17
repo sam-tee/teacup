@@ -126,6 +126,7 @@ The `[wm]` table: the window manager. See [Window manager](window-manager.md) fo
 | `mouse_follows_focus` | `"lazy"` | Move the pointer to a window you focus by key or swipe: `"off"`, `"lazy"` (only if the pointer is outside it) or `"always"`. |
 | `follow_moved_window` | `true` | `move-to-workspace` and `move-to-display` take you along with the window. |
 | `picture_in_picture_rule` | `true` | Picture-in-picture windows float on every workspace. |
+| `bitwarden_passkey_rule` | `true` | Bitwarden passkey windows opened by the browser extension (titled `Bitwarden`) float instead of taking a column. |
 | `parking_sliver` | `1` | Points of a hidden window left on screen (1–40). macOS needs at least 1. Rarely worth changing. |
 | `close_activation_window` | `0.3` | Seconds after a window closes in which an app coming to the front counts as macOS's doing, not yours, so focus stays on the current workspace (0–5). Rarely worth changing. |
 | `quit_activation_window` | `1.5` | The same, when the close emptied the workspace and you haven't pressed a key or clicked since, as when an app is slow to quit (0–5; 0 turns it off). Rarely worth changing. |
