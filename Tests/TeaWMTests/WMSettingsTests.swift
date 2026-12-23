@@ -185,35 +185,19 @@ private func binding(_ s: WMSettings, _ combo: String, superModifiers: KeyCombo.
         #expect(parse(clash + "\n[wm.bindings]\nsuper-h = \"none\"\n").1 == [])
     }
 
-    /// Multiple monitors (design 4.6): workspace = display.
-    @Test func pins() throws {
+    /// `[wm.pins]` went when each extra display got a workspace of its own (design 4.6): a
+    /// config that still has it says so, and the rest still loads.
+    @Test func pinsAreNoLongerUsed() throws {
         let (s, problems) = parse("""
+        [wm]
+        gaps = 4
+
         [wm.pins]
         2 = "external"
-        3 = "Built-in"
-        5 = "37d8832a-2d66-02ca-b9f7-8f30a301b230"
-        9 = "main"
         """)
-        #expect(problems == [])
-        let pins = try #require(s).core.pins
-        #expect(pins == [2: .external, 3: .builtIn, 5: .uuid("37D8832A-2D66-02CA-B9F7-8F30A301B230"), 9: .main])
-    }
-
-    @Test func badPins() {
-        let (s, problems) = parse("""
-        [wm.pins]
-        0 = "main"
-        two = "main"
-        3 = "left"
-        4 = 2
-        5 = "external"
-        """)
-        #expect(problems.contains("wm.pins.0: expected a workspace number from 1 to 9"))
-        #expect(problems.contains("wm.pins.two: expected a workspace number from 1 to 9"))
-        #expect(problems.contains { $0.hasPrefix("wm.pins.3: expected \"main\", \"built-in\", \"external\" or a display UUID") })
-        #expect(problems.contains { $0.hasPrefix("wm.pins.4: expected a display") })
-        #expect(problems.count == 4)
-        #expect(s?.core.pins == nil || s?.core.pins == [5: .external])
+        #expect(problems.count == 1)
+        #expect(problems.first?.hasPrefix("wm.pins: no longer used") == true)
+        #expect(try #require(s).core.gaps == 4)
     }
 
     @Test func nextDisplayKeysAreBoundByDefault() throws {

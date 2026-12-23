@@ -100,9 +100,10 @@ extension WMCore {
 
     // MARK: - Screens
 
-    /// Displays came, went or changed (design 4.5, 4.6). Workspaces on a display that went
-    /// move to the main display (or their pinned one), remembering it; plugged back in, it
-    /// takes them back. The current workspace stays in front wherever it ends up. Every
+    /// Displays came, went or changed (design 4.5, 4.6). The workspace of a display that went
+    /// moves to the main display, after 1–9 (or goes, if it had nothing in it); plugged back
+    /// in, the display takes it back. The current workspace stays in front wherever it ends
+    /// up. Every
     /// workspace whose display changed is re-fitted as on one monitor, and every frame is sent
     /// again.
     mutating func screensChanged(_ new: [Screen]) {
@@ -111,11 +112,12 @@ extension WMCore {
         let oldScreens = screens
         // Sticky windows are wherever they are, on whichever display: they move with it.
         let stickyHomes = sticky.map { id in
-            (id, windows[id]?.floatFrame.flatMap { Displays.holder(of: $0, in: oldScreens) } ?? before[currentWorkspace - 1])
+            (id, windows[id]?.floatFrame.flatMap { Displays.holder(of: $0, in: oldScreens) } ?? before[currentWorkspace])
         }
         screens = new
         placeWorkspaces()
         repairShown()
+        pruneWorkspaces()
         // Only where the display really changed: a wake with the same display leaves a
         // centred strip or a window hanging off the edge alone.
         relocateMoved(before, oldScreens: oldScreens)

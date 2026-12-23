@@ -177,14 +177,15 @@ struct AwayEntry: Sendable, Equatable {
 struct Workspace: Sendable {
     let number: Int
     /// The `Screen.key` of the display it's on: shown there, or hidden and parked there.
+    /// Always the main display's for 1–9; an extra display's own workspace's display while
+    /// that display is connected (and isn't the main one), else the main display's too.
     var display: String
-    /// The display it was on when that display was unplugged; it goes back when that display
-    /// returns (design 4.6).
-    var returnTo: String?
-    /// Whether that display was showing it, so it shows it again on its return.
-    var returnShown = false
-    /// When it was last shown, as a count: a display left with nothing to show shows the one
-    /// it showed most recently.
+    /// For a display's own workspace (10 and up), the `Screen.key` of the display it belongs
+    /// to; nil for 1–9. It stays on the main display while that display is away and goes back
+    /// when it returns (design 4.6).
+    var home: String?
+    /// When it was last shown, as a count: the main display left with nothing to show shows
+    /// the one it showed most recently.
     var lastShown = 0
     var columns: [Column] = []
     /// The strip position (in points) at the left edge of the usable area.
@@ -196,9 +197,10 @@ struct Workspace: Sendable {
     var floating: [WindowID] = []
     var away: [AwayEntry] = []
 
-    init(number: Int, display: String) {
+    init(number: Int, display: String, home: String? = nil) {
         self.number = number
         self.display = display
+        self.home = home
     }
 
     func columnIndex(of id: WindowID) -> (column: Int, row: Int)? {

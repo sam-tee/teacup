@@ -14,7 +14,8 @@ extension WMCore {
     /// The layout as saved: workspaces, columns, widths, floating frames, focus and the
     /// handled-window set. `handle` emits it in a `save` effect whenever it changes.
     public func snapshot() -> WMSnapshot {
-        // Displays only matter with more than one: a one-display file reads as before.
+        // Which workspace each display shows only matters with more than one: a one-display
+        // file reads as before (but for the extra displays' workspaces waiting there).
         let several = screens.count > 1
         let spaces = workspaces.map { w in
             WorkspaceSnapshot(
@@ -29,10 +30,8 @@ extension WMCore {
                     AwaySnapshot(window: ref($0.id), column: $0.column, width: $0.width,
                                  wasFloating: $0.wasFloating, frame: windows[$0.id]?.floatFrame)
                 },
-                display: several ? w.display : nil,
                 shown: several && isShown(w.number) ? true : nil,
-                returnTo: w.returnTo,
-                returnShown: w.returnTo != nil && w.returnShown ? true : nil
+                home: w.home
             )
         }
         return WMSnapshot(version: WMSnapshot.currentVersion, current: currentWorkspace, previous: previousWorkspace,
@@ -88,6 +87,16 @@ extension WMCore {
     /// pid. Matched windows skip the rules and the "new column" placement entirely.
     mutating func restoreLayout(_ snap: WMSnapshot, live: [WindowFacts]) {
         guard snap.version == WMSnapshot.currentVersion else { return }
+        // The extra displays' own workspaces (10 and up) come back as saved, with their
+        // numbers, in place of those made for the displays connected now, which are empty
+        // before the first sync. Displays without one get theirs in `restoreDisplays`.
+        workspaces.removeAll { $0.home != nil }
+        let main = screens.first?.key ?? ""
+        for s in snap.workspaces where s.number >= Self.firstDisplayWorkspace && !hasWorkspace(s.number) {
+            guard let home = s.home, !workspaces.contains(where: { $0.home == home }) else { continue }
+            let at = workspaces.firstIndex { $0.number > s.number } ?? workspaces.endIndex
+            workspaces.insert(Workspace(number: s.number, display: main, home: home), at: at)
+        }
         var byKey: [WindowKey: WindowFacts] = [:]
         for f in live { byKey[f.key] = f }
 
@@ -113,7 +122,7 @@ extension WMCore {
             windows[id]?.floatFrame = fs.frame
             sticky.append(id)
         }
-        for s in snap.workspaces where (1 ... Self.workspaceCount).contains(s.number) {
+        for s in snap.workspaces where hasWorkspace(s.number) {
             for r in s.columns.flatMap(\.windows) + s.floating.map(\.window) + s.minimised.map(\.window) {
                 if let id = take(r) { idsByKey[r.key] = id }
             }
@@ -126,7 +135,7 @@ extension WMCore {
             return id
         }
 
-        for s in snap.workspaces where (1 ... Self.workspaceCount).contains(s.number) {
+        for s in snap.workspaces where hasWorkspace(s.number) {
             let n = s.number
             var columns: [Column] = []
             for cs in s.columns {
@@ -162,36 +171,25 @@ extension WMCore {
         }
         // Records `take` made for windows a damaged file named twice and that never got a place.
         for id in windows.keys where locate(id) == nil { windows[id] = nil }
-        if (1 ... Self.workspaceCount).contains(snap.current) { currentWorkspace = snap.current }
-        previousWorkspace = snap.previous.flatMap { (1 ... Self.workspaceCount).contains($0) ? $0 : nil }
+        if hasWorkspace(snap.current) { currentWorkspace = snap.current }
+        previousWorkspace = snap.previous.flatMap { hasWorkspace($0) ? $0 : nil }
         restoreDisplays(snap)
         handled = Set(snap.handled)
         for id in windows.keys { if let k = windows[id]?.key { handled.insert(k) } }
     }
 
-    /// Which display each workspace was on and showed, and where unplugged ones go back
-    /// to. A display that isn't connected now counts as unplugged (design 4.6). Starts again
-    /// from everything on the main display, so the guess made before the restore (which
-    /// workspace a second display shows) doesn't stand in for what was saved.
+    /// Which workspace each display showed. An extra display that isn't connected now
+    /// counts as unplugged: its workspace waits on the main display (design 4.6). Starts again
+    /// from nothing shown, so the guess made before the restore doesn't stand in for what
+    /// was saved. A layout saved before each display had its own workspace keeps 1–9 on the
+    /// main display, whatever display it named.
     mutating func restoreDisplays(_ snap: WMSnapshot) {
-        let main = screens.first?.key ?? ""
-        for i in workspaces.indices {
-            workspaces[i].display = main
-            workspaces[i].lastShown = 0
-        }
+        for i in workspaces.indices { workspaces[i].lastShown = 0 }
         shown = [:]
-        for s in snap.workspaces where (1 ... Self.workspaceCount).contains(s.number) {
-            if let d = s.display {
-                workspaces[s.number - 1].display = d
-                // A display that isn't connected is remembered as showing it, as at an unplug.
-                if s.shown == true { shown[d] = s.number }
-            }
-            if let r = s.returnTo {
-                workspaces[s.number - 1].returnTo = r
-                workspaces[s.number - 1].returnShown = s.returnShown == true
-            }
-        }
         placeWorkspaces()
+        for s in snap.workspaces where s.shown == true && hasWorkspace(s.number) {
+            show(s.number, on: ws(s.number).display)
+        }
         repairShown()
     }
 
@@ -269,12 +267,12 @@ extension WMCore {
 
     /// A column's width setting, for tests and `state --json`.
     public func columnWidth(workspace n: Int, column c: Int) -> SavedWidth? {
-        guard (1 ... Self.workspaceCount).contains(n), ws(n).columns.indices.contains(c) else { return nil }
+        guard hasWorkspace(n), ws(n).columns.indices.contains(c) else { return nil }
         return ws(n).columns[c].saved
     }
 
     /// The strip's scroll position on a workspace (points).
     public func viewOffset(workspace n: Int) -> Double {
-        (1 ... Self.workspaceCount).contains(n) ? ws(n).viewOffset : 0
+        hasWorkspace(n) ? ws(n).viewOffset : 0
     }
 }

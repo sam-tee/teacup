@@ -77,7 +77,7 @@ enum Screens {
     }
 
     /// The display's UUID, which stays the same across reconnects and reboots while its ID may
-    /// not (design 4.6): how workspaces find their way back, and what `[wm.pins]` names.
+    /// not (design 4.6): how a display's own workspace finds its way back.
     static func uuid(_ id: CGDirectDisplayID) -> String? {
         guard let u = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
         return CFUUIDCreateString(nil, u) as String?

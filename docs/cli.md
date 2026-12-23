@@ -46,7 +46,7 @@ teacup help
 ```sh
 teacup wm windows [--json]       # managed windows: workspace, layout, column, flags
 teacup wm workspaces [--json]    # each workspace's columns and windows
-teacup wm displays [--json]      # displays, the workspace each shows, and their UUIDs
+teacup wm displays [--json]      # displays, their workspaces, the one each shows, and UUIDs
 teacup wm state --json           # everything, including the saved layout
 teacup wm rescue                 # bring every window on screen; keeps running
 teacup wm reapply                # send every window its place again
@@ -77,14 +77,13 @@ teacup wm move-to-workspace 4
 | `toggle-sticky` | Show the window on every workspace (it floats), or not |
 | `consume` | Pull the next column's window into this column |
 | `expel` | Pop the focused window out into its own column |
-| `workspace N` | Switch to workspace N (1–9) |
+| `workspace N` | Switch to workspace N: 1–9 on the main display, 10 and up for the other displays' own |
 | `move-to-workspace N` | Send the window to workspace N, and follow it (unless `follow_moved_window = false`) |
 | `workspace-previous` | Back to the workspace you were on before |
 | `workspace-next`, `workspace-prev` | The next or previous workspace by number, as swipes do |
 | `focus-window ID` | Focus a window by the ID `wm windows` shows |
 | `focus-display next\|prev` | Focus the next or previous display |
 | `move-to-display next\|prev` | Send the window to the workspace shown on the next or previous display |
-| `move-workspace-to-display next\|prev` | Show the current workspace on the next or previous display instead |
 
 A mistyped command suggests the nearest one. If the window manager is off, the command fails and says why (the config, the menu switch, another window manager, or Accessibility).
 

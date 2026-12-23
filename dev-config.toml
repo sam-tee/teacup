@@ -89,13 +89,6 @@ workspace = 4
 bundle = "com.spotify.client"
 workspace = 5
 
-# Multiple monitors (docs/window-manager.md): pin workspaces to a display. Left off, so one
-# monitor behaves exactly as before; uncomment with a monitor attached to try it. A display is
-# "main", "built-in", "external" or a UUID from `tea-wm wm displays`.
-# [wm.pins]
-# 2 = "external"
-# 5 = "built-in"
-
 # The utilities (roadmap step 6), as dendrix sets them. Only for a dev app with the utilities
 # in it (`.#dev-utils`, `.#dev`); TeaWM Dev skips these sections.
 [clipboard]

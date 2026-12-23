@@ -353,7 +353,7 @@ public final class WMModule: NSObject, TeaModule {
         let queries = [
             "windows [--json]       managed windows",
             "workspaces [--json]    workspaces and their columns",
-            "displays [--json]      displays, the workspace each shows, and their UUIDs for [wm.pins]",
+            "displays [--json]      displays, the workspace each shows, and their UUIDs",
             "state --json           everything, including the saved layout",
             "rescue                 bring every window on screen (and keep running)",
             "reapply                send every window its frame again",
@@ -433,8 +433,7 @@ public final class WMModule: NSObject, TeaModule {
             flags.append(d.isBuiltIn ? "built-in" : "external")
             let size = "\(Int(d.frame.width))×\(Int(d.frame.height)) at \(Int(d.frame.x)),\(Int(d.frame.y))"
             lines.append("\(displayName(d)) (\(flags.joined(separator: ", "))): \(size)")
-            lines.append("  shows \(d.workspace.map(String.init) ?? "-"); workspaces \(d.workspaces.map(String.init).joined(separator: " "))"
-                + (d.pinned.isEmpty ? "" : "; pinned \(d.pinned.map(String.init).joined(separator: " "))"))
+            lines.append("  shows \(d.workspace.map(String.init) ?? "-"); workspaces \(d.workspaces.map(String.init).joined(separator: " "))")
             lines.append("  uuid \(d.uuid ?? "unknown"), id \(d.id)")
         }
         lines.append("")

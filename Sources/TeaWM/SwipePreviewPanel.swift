@@ -6,7 +6,8 @@ import TeaWMCore
 /// The swipe preview (design 4.2): while three fingers are on the trackpad, a small overlay on
 /// the focused display shows where the swipe will land. A horizontal swipe gets a mini-map of
 /// the strip (a rounded rectangle per column, in proportion to its width, stacked windows
-/// split, app icons, titles where they fit, and the view); a vertical one gets workspaces 1–9.
+/// split, app icons, titles where they fit, and the view); a vertical one gets the
+/// workspaces on that display.
 ///
 /// Swipes take their step the moment the fingers have travelled far enough, never at lift
 /// (`SwipeRecogniser`), so the solid highlight is always where focus is: where lifting now
@@ -238,8 +239,11 @@ final class SwipePreview {
             defer { CATransaction.commit() }
             guard let l = list ?? buildList() else { return }
             show(l.container, size: l.size, panel)
-            place(l.current, on: l.cells[current - 1])
-            place(l.ahead, on: next.map { l.cells[$0 - 1] }, opacity: fraction)
+            // By number, not position: the list is the focused display's workspaces, which
+            // can be [10] alone, or 1–9 then 11.
+            func cell(_ n: Int) -> Rect? { l.entries.firstIndex { $0.number == n }.map { l.cells[$0] } }
+            place(l.current, on: cell(current))
+            place(l.ahead, on: next.flatMap(cell), opacity: fraction)
             drawn = d
         }
     }
@@ -379,18 +383,8 @@ final class SwipePreview {
             l.frame = r.cg
             l.cornerRadius = 6
             l.backgroundColor = NSColor(white: 1, alpha: e.isEmpty ? 0.04 : 0.12).cgColor
-            // Next and previous skip these (4.6); marked with the display, or a pin.
-            let elsewhere = e.isShownElsewhere || e.isPinnedElsewhere
-            l.opacity = elsewhere ? 0.55 : 1
             l.addSublayer(text("\(e.number)", size: 11, frame: CGRect(x: 5, y: 3, width: 16, height: 14), bold: true,
                                alpha: e.isEmpty ? 0.45 : 0.9))
-            if elsewhere, let mark = symbol(e.isShownElsewhere ? "display" : "pin.fill") {
-                let m = CALayer()
-                m.contents = mark
-                m.contentsGravity = .resizeAspect
-                m.frame = CGRect(x: r.width - 17, y: 4, width: 13, height: 11)
-                l.addSublayer(m)
-            }
             for (i, pid) in e.pids.prefix(3).enumerated() {
                 guard let image = icon(pid).image else { continue }
                 let ic = CALayer()
@@ -453,13 +447,6 @@ final class SwipePreview {
         if icons.count > 64 { icons = [:] }
         icons[pid] = i
         return i
-    }
-
-    private func symbol(_ name: String) -> CGImage? {
-        let config = NSImage.SymbolConfiguration(pointSize: 10, weight: .regular).applying(.init(paletteColors: [.white]))
-        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return nil }
-        var rect = NSRect(origin: .zero, size: image.size)
-        return image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
     }
 
     // MARK: The window

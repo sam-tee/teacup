@@ -38,7 +38,7 @@ Picture each workspace as a long horizontal **strip** of **columns**, wider than
 
 ## Workspaces
 
-There are nine **workspaces**, numbered 1 to 9, each with its own strip. `super-1` to `super-9` switch to one, and `super-shift-1` to `super-shift-9` send the focused window there (and take you with it). `super-backtick` goes back to the workspace you were on before.
+There are nine **workspaces**, numbered 1 to 9, each with its own strip (with [more than one display](#multiple-displays), each other display adds one of its own, from 10). `super-1` to `super-9` switch to one, and `super-shift-1` to `super-shift-9` send the focused window there (and take you with it). `super-backtick` goes back to the workspace you were on before.
 
 - **Switching is instant.** teacup's workspaces aren't macOS Spaces: everything stays on one Space, and the windows of the other workspaces are tucked into a corner of the screen with one point showing. That's why macOS's *Displays have separate Spaces* setting needs to stay on; see [Requirements](getting-started.md#requirements).
 - **Home workspaces:** a [rule](configuration.md#window-rules) can send an app's windows to a workspace when they first open.
@@ -71,7 +71,7 @@ The *focused* window is the one that gets your typing. There are several ways to
 | Down | Previous workspace. |
 
 - Each swipe takes one step, one column or one workspace, the moment your fingers have travelled far enough.
-- Up and down skip empty workspaces and stop at 1 and 9 (see `skip_empty` and `wrap` in [wm.swipe](configuration.md#swipes)).
+- Up and down skip empty workspaces and stop at the first and last on the display (see `skip_empty` and `wrap` in [wm.swipe](configuration.md#swipes)).
 - `[wm.swipe] direction = "reversed"` flips left and right.
 - macOS's own three-finger swipes must be off, or both fire; see [Requirements](getting-started.md#requirements).
 - Apps under the pointer don't see the swipe.
@@ -103,16 +103,19 @@ Some windows don't belong in the strip. They **float** above it instead, where y
 
 ## Multiple displays
 
-With more than one display, the nine workspaces are shared between them, as in i3:
+The main display (the one with the menu bar) keeps workspaces 1–9. Each other display gets one workspace of its own, with its own strip:
 
-- **Each display shows one workspace,** with its own strip. Workspace 1 starts on the main display (the one with the menu bar), and each other display shows the lowest-numbered empty one, unless you've [pinned](configuration.md#pinning-workspaces-to-displays) a workspace to it.
+- **Numbering:** the first extra display's workspace is 10, the next one's 11, and so on. A number stays the same for as long as the workspace exists. `super-0` switches to workspace 10.
 - **The focused display** is the one showing the current workspace. Keys, swipes and `super` + scroll act on it. Pointing at or clicking a window on another display focuses that display.
-- **Switching** to a workspace shown on another display moves focus there, pointer and all. Switching to a hidden workspace shows it on the focused display (or on its pinned display).
-- **Keys:** `super-tab` focuses the next display, left to right. `super-shift-tab` sends the focused window to the workspace shown on the next display. `teacup wm move-workspace-to-display next` moves the whole current workspace (no default key).
-- **Unplugging** a display moves its workspaces to the main display. **Plugging it back in** returns them, even after a restart.
+- **Switching** to 1–9 always shows that workspace on the main display. If you're on another display, focus (and the pointer) moves to the main display. Switching to an extra display's workspace moves focus to that display.
+- **Swiping up and down,** and `workspace-next` and `workspace-prev`, go through the main display's workspaces. On an extra display, which has only one, they do nothing.
+- **Moving windows:** `super-tab` focuses the next display, left to right. `super-shift-tab` sends the focused window to the next display. `super-shift-1` … `super-shift-9` from an extra display send the window to the main display, and `super-shift-0` sends it to workspace 10. Dragging a tiled window onto another display moves it there too.
+- **Unplugging** a display adds its workspace to the main display, after 1–9: with one extra display unplugged, the main display has 1–10. Its columns, widths and focus are kept, and swipes and next/previous reach it. **Plugging the display back in** returns the workspace to it, even after a restart.
+- **Empty workspaces don't linger:** if an unplugged display's workspace is empty, it goes when the display does. If a waiting workspace empties later, it goes once you switch away from it. Either way, plugging the display back in gives it a fresh, empty workspace.
+- **Closing the lid** with a monitor attached makes the monitor the main display: 1–9 move to it, along with the monitor's own workspace. Opening the lid puts everything back.
 - Windows tucked away for hidden workspaces always go in a corner with no display beyond it, so they never show up on a neighbouring display.
 
-`teacup wm displays` lists the displays, the workspace each shows, and their UUIDs for pinning.
+`teacup wm displays` lists the displays, the workspaces on each and the one each shows, and their UUIDs.
 
 ## The menu
 
@@ -147,12 +150,12 @@ All the defaults use `super`, which is ⌃⌥⌘ (ctrl-alt-cmd) unless you [chan
 | `super-v` | `toggle-float` | Float the window, or tile it again |
 | `super-period` | `consume` | Pull the next column's window into this column |
 | `super-comma` | `expel` | Pop the window out into its own column |
-| `super-1` … `super-9` | `workspace N` | Switch to a workspace |
-| `super-shift-1` … `super-shift-9` | `move-to-workspace N` | Send the window to a workspace, and follow it |
+| `super-1` … `super-9`, `super-0` | `workspace N` | Switch to a workspace (`super-0` is 10, the first extra display's) |
+| `super-shift-1` … `super-shift-9`, `super-shift-0` | `move-to-workspace N` | Send the window to a workspace, and follow it |
 | `super-backtick` | `workspace-previous` | Back to the previous workspace |
 | `super-tab` | `focus-display next` | Focus the next display |
 | `super-shift-tab` | `move-to-display next` | Send the window to the next display, and follow it |
 
 Holding `super-h/j/k/l` or `super-shift-h/j/k/l` repeats; the other keys act once per press.
 
-Some commands have no default key: `workspace-next` and `workspace-prev` (what swipes up and down use), `toggle-sticky`, `focus-window ID` and `move-workspace-to-display next|prev`. The [CLI reference](cli.md#window-manager-commands) lists every command.
+Some commands have no default key: `workspace-next` and `workspace-prev` (what swipes up and down use), `toggle-sticky` and `focus-window ID`. The [CLI reference](cli.md#window-manager-commands) lists every command.

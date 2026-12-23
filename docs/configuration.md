@@ -6,7 +6,7 @@ teacup reads one TOML file. Every setting has a default, so the file is optional
 - [Files and directories](#files-and-directories)
 - [Key combos](#key-combos)
 - [Keys](#keys) and [Keybinds](#keybinds)
-- Window manager: [settings](#window-manager), [swipes](#swipes), [keys](#window-manager-keys), [pinning to displays](#pinning-workspaces-to-displays), [rules](#window-rules)
+- Window manager: [settings](#window-manager), [swipes](#swipes), [keys](#window-manager-keys), [rules](#window-rules)
 - Utilities: [clipboard history](#clipboard-history), [Caps Lock](#caps-lock), [scrolling](#scrolling), [keyboard cleaner](#keyboard-cleaner), [colour picker](#colour-picker), [sleep suspend](#sleep-suspend)
 - [Hotkeys and clashes](#hotkeys-and-clashes)
 
@@ -140,7 +140,7 @@ The `[wm.swipe]` table: trackpad swipes. See [Swipes](window-manager.md#swipes-a
 | `fingers` | `3` | Fingers for swipes (3–5). |
 | `direction` | `"natural"` | `"natural"`: fingers moving left focus the column to the right, as if dragging the strip. `"reversed"` flips left and right. |
 | `skip_empty` | `true` | Swiping up and down (and `workspace-next`/`-prev`) skips empty workspaces. |
-| `wrap` | `false` | Going past workspace 9 comes back to 1, and the other way. |
+| `wrap` | `false` | Going past the display's last workspace (9, or 10 and up while a display's waits there) comes back to 1, and the other way. |
 | `preview` | `true` | Show where a swipe will land, in a small overlay, while your fingers move. |
 
 ## Window manager keys
@@ -157,20 +157,6 @@ super-shift-c = "centre"          # adds another key for centring
 - An entry **replaces** the default on the same keys. "The same keys" means what the keyboard sends, so with `super = "ctrl-cmd"`, `ctrl-cmd-h` replaces `super-h`.
 - `"none"` removes the binding on those keys.
 - The defaults are listed in [Window manager › Default keys](window-manager.md#default-keys), and by `teacup config default`.
-
-## Pinning workspaces to displays
-
-The `[wm.pins]` table: with more than one display, it keeps a workspace on a particular display. None by default.
-
-```toml
-[wm.pins]
-2 = "external"
-5 = "37D8832A-2D66-02CA-B9F7-8F30A301B230"
-```
-
-- **Keys** are workspace numbers, 1–9.
-- **Values** are a display: `"main"` (the one with the menu bar), `"built-in"`, `"external"` (the first display that isn't built in) or a display UUID, as `teacup wm displays` prints it.
-- A pinned workspace whose display isn't connected waits on the main display. With one display, pins do nothing.
 
 ## Window rules
 

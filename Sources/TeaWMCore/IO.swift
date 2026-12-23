@@ -189,7 +189,6 @@ public struct WorkspaceInfo: Codable, Equatable, Sendable {
 /// One display, for `tw wm displays` and `status` (design 4.6).
 public struct DisplayInfo: Codable, Equatable, Sendable {
     public var id: ScreenID
-    /// What `[wm.pins]` takes, besides `main`, `built-in` and `external`.
     public var uuid: String?
     public var name: String
     public var isMain: Bool
@@ -202,8 +201,6 @@ public struct DisplayInfo: Codable, Equatable, Sendable {
     public var workspace: Int?
     /// Every workspace on it, shown or hidden.
     public var workspaces: [Int]
-    /// Workspaces pinned to it.
-    public var pinned: [Int]
 }
 
 // MARK: - Persistence (4.9)
@@ -244,14 +241,13 @@ public struct WorkspaceSnapshot: Codable, Equatable, Sendable {
     public var focusHistory: [WindowKey]
     public var floating: [FloatingSnapshot]
     public var minimised: [AwaySnapshot]
-    /// The display it's on (`Screen.key`), and whether it's shown there. Saved only with more
-    /// than one display, so a one-display layout file reads as before.
-    public var display: String?
+    /// Whether its display shows it. Saved only with more than one display, so a one-display
+    /// layout file reads as before.
     public var shown: Bool?
-    /// The display it goes back to when that is plugged in again, if it was unplugged, and
-    /// whether that display was showing it then (only saved when it was).
-    public var returnTo: String?
-    public var returnShown: Bool?
+    /// For an extra display's own workspace (10 and up), that display's `Screen.key`, so it
+    /// goes back there when it's plugged in again, even after a restart (design 4.6). A file
+    /// saved before this has `display` and `returnTo` keys instead, which are ignored.
+    public var home: String?
 }
 
 /// The saved layout, `wm-layout.json`. Arrays, not dictionaries, so the JSON is stable.

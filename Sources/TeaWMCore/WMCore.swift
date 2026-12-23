@@ -14,8 +14,11 @@ import Foundation
 /// This target must not import AppKit, ApplicationServices, CoreGraphics or a teacup module
 /// (scripts/check-imports.sh). It has no clock and no threads: time arrives with each input.
 public struct WMCore: Sendable {
-    /// Fixed numbered workspaces 1–9 (design 3.5).
+    /// The main display's numbered workspaces, 1–9 (design 3.5). Each other display has one
+    /// of its own, numbered from 10 (`firstDisplayWorkspace`), so there can be more.
     public static let workspaceCount = 9
+    /// The number of the first extra display's own workspace.
+    static let firstDisplayWorkspace = workspaceCount + 1
     /// How long a focus request of ours can come back as a "focus changed" event. Within this,
     /// an older request arriving after a newer one is stale and ignored (fast key repeat).
     static let focusEchoWindow: TimeInterval = 1.0
@@ -26,10 +29,12 @@ public struct WMCore: Sendable {
     public internal(set) var previousWorkspace: Int?
 
     var windows: [WindowID: ManagedWindow] = [:]
-    /// Index 0 is workspace 1.
+    /// In order of number: 1–9, then the extra displays' own, which can leave gaps (numbers
+    /// never change while a workspace lives).
     var workspaces: [Workspace]
     /// The workspace each display shows, by `Screen.key` (design 4.6). Every connected display
-    /// shows one, the current workspace is one of them, and the rest are hidden and parked.
+    /// shows one, the current workspace is one of them, and the rest (all on the main display)
+    /// are hidden and parked.
     var shown: [String: Int] = [:]
     /// Counts `show` calls, for `Workspace.lastShown`.
     var showCount = 0
@@ -91,9 +96,9 @@ public struct WMCore: Sendable {
     }
 
     /// - Parameters:
-    ///   - screens: the displays, the main one first. Workspace 1 starts on the main display,
-    ///     and each other display shows the lowest-numbered workspace pinned to it, else the
-    ///     lowest one not yet shown and not pinned elsewhere (design 4.6).
+    ///   - screens: the displays, the main one first. Workspaces 1–9 are on the main display,
+    ///     which starts on 1, and each other display gets a workspace of its own, numbered
+    ///     from 10 (design 4.6).
     ///   - snapshot: the saved layout. Applied by the first `syncWindows`, which says which
     ///     of its windows still exist.
     public init(config: WMConfig = WMConfig(), screens: [Screen], snapshot: WMSnapshot? = nil) {
@@ -160,6 +165,8 @@ public struct WMCore: Sendable {
         case .reapply: sent = [:]
         case .command(let c): run(c, time: time)
         }
+        // An extra display's workspace waiting on the main display goes once it's left empty.
+        pruneWorkspaces()
 
         let offsetBefore = ws(currentWorkspace).viewOffset
         scrollFocusedIntoView()
@@ -300,21 +307,24 @@ public struct WMCore: Sendable {
         return windows.values.first { $0.tabs.contains(id) }?.id
     }
 
-    func ws(_ n: Int) -> Workspace { workspaces[n - 1] }
-
-    /// A reload: pins that changed move their workspaces (with one display, nothing moves).
-    mutating func configChanged(_ c: WMConfig) {
-        let pinsChanged = c.pins != config.pins
-        config = c
-        guard pinsChanged else { return }
-        let before = workspaceScreens()
-        placeWorkspaces()
-        repairShown()
-        relocateMoved(before, oldScreens: screens)
+    /// Workspace `n`. One that doesn't exist (any more) reads as empty, on the main display.
+    func ws(_ n: Int) -> Workspace {
+        workspaces.first { $0.number == n } ?? Workspace(number: n, display: screens.first?.key ?? "")
     }
 
+    /// Whether workspace `n` exists: 1–9 always, an extra display's while it lives.
+    func hasWorkspace(_ n: Int) -> Bool { workspaces.contains { $0.number == n } }
+
+    /// A reload.
+    mutating func configChanged(_ c: WMConfig) {
+        config = c
+    }
+
+    /// Changes workspace `n`. On one that doesn't exist, `body` gets a scratch copy.
     mutating func withWorkspace<T>(_ n: Int, _ body: (inout Workspace) -> T) -> T {
-        body(&workspaces[n - 1])
+        if let i = workspaces.firstIndex(where: { $0.number == n }) { return body(&workspaces[i]) }
+        var scratch = ws(n)
+        return body(&scratch)
     }
 
     // MARK: - Focus state
@@ -371,14 +381,10 @@ public struct WMCore: Sendable {
     // MARK: - Switching workspaces
 
     /// A workspace shown on another display stays there and focus moves to it. A hidden one
-    /// is shown on the focused display, or on its pinned display (design 4.6).
+    /// is shown on its own display, which is the main one (design 4.6).
     mutating func switchTo(_ n: Int, reason: FocusReason) {
-        guard n != currentWorkspace, (1 ... Self.workspaceCount).contains(n) else { return }
-        if !isShown(n), let here = pinnedDisplay(n) ?? screen(for: currentWorkspace) {
-            let before = workspaceScreens()
-            show(n, on: here.key)
-            relocateMoved(before, oldScreens: screens)
-        }
+        guard n != currentWorkspace, hasWorkspace(n) else { return }
+        if !isShown(n) { show(n, on: ws(n).display) }
         previousWorkspace = currentWorkspace
         currentWorkspace = n
         step.reason = reason
