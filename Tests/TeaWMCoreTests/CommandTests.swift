@@ -18,15 +18,14 @@ import Testing
             ("workspace-previous", .workspacePrevious), ("workspace-next", .workspaceNext),
             ("workspace-prev", .workspacePrev), ("focus-window 11487", .focusWindow(11487)),
             ("toggle-sticky", .toggleSticky), ("focus-display next", .focusDisplay(.next)),
-            ("move-to-display prev", .moveToDisplay(.prev)),
-            ("move-workspace-to-display next", .moveWorkspaceToDisplay(.next)),
+            ("move-to-display prev", .moveToDisplay(.prev)), ("workspace 10", .workspace(10)),
         ]
         for (text, command) in cases {
             #expect(try Command.parse(text).get() == command, "\(text)")
             // The canonical text reads back as the same command.
             #expect(try Command.parse(command.description).get() == command)
         }
-        #expect(cases.count == Command.names.count + 2) // focus and swap appear twice
+        #expect(cases.count == Command.names.count + 3) // focus, swap and workspace appear twice
     }
 
     @Test func toleratesExtraWhitespaceAndTakesCLIWords() throws {
@@ -47,8 +46,8 @@ import Testing
         #expect(error("focus sideways") == "focus: expected left, right, up or down, found \"sideways\"")
         #expect(error("focus") == "focus: missing argument; usage: focus left|right|up|down")
         #expect(error("focus left right") == "focus: too many arguments; usage: focus left|right|up|down")
-        #expect(error("workspace 10") == "workspace: expected a workspace number from 1 to 9, found \"10\"")
-        #expect(error("workspace 0") != nil)
+        #expect(error("workspace 0") == "workspace: expected a workspace number, 1 or more, found \"0\"")
+        #expect(error("workspace -1") != nil)
         #expect(error("move-to-workspace two") != nil)
         #expect(error("centre now") == "centre: takes no arguments, found \"now\"")
         #expect(error("focus-window abc") == "focus-window: expected a window ID (a whole number), found \"abc\"")
@@ -83,10 +82,13 @@ import Testing
         #expect(table["super-1"] == "workspace 1")
         #expect(table["super-9"] == "workspace 9")
         #expect(table["super-shift-4"] == "move-to-workspace 4")
+        // 10: the first extra display's own workspace, or the main display's once it's away.
+        #expect(table["super-0"] == "workspace 10")
+        #expect(table["super-shift-0"] == "move-to-workspace 10")
         // Multiple monitors (roadmap step 5).
         #expect(table["super-tab"] == "focus-display next")
         #expect(table["super-shift-tab"] == "move-to-display next")
-        #expect(table.count == 8 + 8 + 2 + 18)
+        #expect(table.count == 8 + 8 + 2 + 20)
     }
 }
 

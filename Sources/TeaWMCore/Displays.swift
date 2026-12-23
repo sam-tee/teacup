@@ -133,11 +133,6 @@ extension WMCore {
         Displays.holder(of: r, in: screens).flatMap { shown[$0.key] }
     }
 
-    /// The display a pinned workspace lives on, if the pin names one that's connected.
-    func pinnedDisplay(_ n: Int) -> Screen? {
-        config.pins[n].flatMap { $0.resolve(in: screens) }
-    }
-
     /// The display after (or before) the focused one, left to right, wrapping. Nil with one.
     func display(_ step: DisplayStep) -> Screen? {
         let order = Displays.arranged(screens)
@@ -148,55 +143,72 @@ extension WMCore {
     }
 
     /// Every workspace's display, to tell afterwards which moved (`relocateMoved`).
-    func workspaceScreens() -> [Screen?] {
-        (1 ... Self.workspaceCount).map { screen(for: $0) }
+    func workspaceScreens() -> [Int: Screen] {
+        var out: [Int: Screen] = [:]
+        for w in workspaces { out[w.number] = screen(for: w.number) }
+        return out
     }
 
     /// Shows `n` on the display `key`, in place of what it showed. Only records it: whoever
     /// moves a workspace calls `relocateMoved` afterwards.
     mutating func show(_ n: Int, on key: String) {
-        workspaces[n - 1].display = key
         for (k, m) in shown where m == n && k != key { shown[k] = nil }
         showCount += 1
-        workspaces[n - 1].lastShown = showCount
+        let count = showCount
+        withWorkspace(n) { $0.lastShown = count }
         shown[key] = n
     }
 
-    /// Puts every workspace on a connected display: back to the one it was unplugged from,
-    /// onto its pin, or, if its own display has gone, onto the main display, remembering which
-    /// it was so plugging it back in returns it (design 4.6). Only records it.
+    /// Puts every workspace on its display (design 4.6): 1–9 on the main display, and each
+    /// extra display's own on that display while it's connected and isn't the main one, else
+    /// on the main display, after 1–9, until it comes back. An extra display with no
+    /// workspace of its own gets a new one, numbered from 10. Only records it.
     mutating func placeWorkspaces() {
         guard let main = screens.first else { return }
         let present = Set(screens.map(\.key))
         for i in workspaces.indices {
-            if let r = workspaces[i].returnTo, present.contains(r) {
-                workspaces[i].display = r
-                workspaces[i].returnTo = nil
-                // What the display showed when it left, it shows again.
-                if workspaces[i].returnShown {
-                    showCount += 1
-                    workspaces[i].lastShown = showCount
-                }
-                workspaces[i].returnShown = false
-            }
-            if let pin = pinnedDisplay(i + 1) {
-                workspaces[i].display = pin.key
-            } else if !present.contains(workspaces[i].display) {
-                // A workspace that has moved on before keeps the display it first came from.
-                if workspaces[i].returnTo == nil, !workspaces[i].display.isEmpty {
-                    workspaces[i].returnTo = workspaces[i].display
-                    workspaces[i].returnShown = shown[workspaces[i].display] == i + 1
-                }
+            if let home = workspaces[i].home, home != main.key, present.contains(home) {
+                workspaces[i].display = home
+            } else {
                 workspaces[i].display = main.key
             }
         }
+        for s in screens.dropFirst() where !workspaces.contains(where: { $0.home == s.key }) {
+            addWorkspace(home: s.key, display: s.key)
+        }
+    }
+
+    /// A new workspace belonging to the display `home`, with the lowest number from 10 not
+    /// in use.
+    @discardableResult
+    mutating func addWorkspace(home: String, display: String) -> Int {
+        var n = Self.firstDisplayWorkspace
+        while hasWorkspace(n) { n += 1 }
+        let at = workspaces.firstIndex { $0.number > n } ?? workspaces.endIndex
+        workspaces.insert(Workspace(number: n, display: display, home: home), at: at)
+        return n
+    }
+
+    /// Drops the extra displays' workspaces that wait on the main display with nothing in
+    /// them (not even minimised windows) and aren't current: plugging that display in again
+    /// gives it a new one.
+    mutating func pruneWorkspaces() {
+        guard let main = screens.first?.key else { return }
+        let gone = workspaces.filter {
+            $0.home != nil && $0.display == main && $0.isEmpty && $0.away.isEmpty && $0.number != currentWorkspace
+        }.map(\.number)
+        guard !gone.isEmpty else { return }
+        workspaces.removeAll { gone.contains($0.number) }
+        shown = shown.filter { !gone.contains($0.value) }
+        if let p = previousWorkspace, gone.contains(p) { previousWorkspace = nil }
+        repairShown()
     }
 
     /// Makes every connected display show one workspace that's on it, the current workspace
     /// among them. Only records it.
     mutating func repairShown() {
         let present = Set(screens.map(\.key))
-        shown = shown.filter { present.contains($0.key) && ws($0.value).display == $0.key }
+        shown = shown.filter { present.contains($0.key) && hasWorkspace($0.value) && ws($0.value).display == $0.key }
         guard !screens.isEmpty else { return }
         // Where you were working stays in front, on whichever display it's on now.
         if !isShown(currentWorkspace) { show(currentWorkspace, on: ws(currentWorkspace).display) }
@@ -206,19 +218,10 @@ extension WMCore {
     }
 
     /// What a display with nothing to show shows: the workspace on it shown most recently
-    /// (the lowest-numbered at first), else the lowest-numbered unused one (no windows, not
-    /// even minimised) not pinned to another display, so a monitor plugged in doesn't take
-    /// windows away from where they are, else any not shown and not pinned elsewhere, else any
-    /// not shown. Nil only with more displays than workspaces.
+    /// (the lowest-numbered at first). An extra display only has its own.
     func chooseShown(for key: String) -> Int? {
-        let taken = Set(shown.values)
-        let here = workspaces.filter { $0.display == key && !taken.contains($0.number) }
-        if let best = here.max(by: { ($0.lastShown, -$0.number) < ($1.lastShown, -$1.number) }) {
-            return best.number
-        }
-        let free = (1 ... Self.workspaceCount).filter { !taken.contains($0) }
-        let unpinned = free.filter { pinnedDisplay($0) == nil }
-        return unpinned.first { ws($0).isEmpty && ws($0).away.isEmpty } ?? unpinned.first ?? free.first
+        workspaces.filter { $0.display == key }
+            .max { ($0.lastShown, -$0.number) < ($1.lastShown, -$1.number) }?.number
     }
 
     /// After workspaces changed display (or a display changed size), the same as for a
@@ -226,9 +229,9 @@ extension WMCore {
     /// so the same columns stay in view, then pulled back, and its floating windows are
     /// carried along and brought inside the visible frame.
     /// - Parameter oldScreens: the displays before, to tell which one a floating window was on.
-    mutating func relocateMoved(_ before: [Screen?], oldScreens: [Screen]) {
-        for n in 1 ... Self.workspaceCount {
-            guard let s = screen(for: n), let old = before[n - 1], !old.hasSameGeometry(as: s) else { continue }
+    mutating func relocateMoved(_ before: [Int: Screen], oldScreens: [Screen]) {
+        for n in workspaces.map(\.number) {
+            guard let s = screen(for: n), let old = before[n], !old.hasSameGeometry(as: s) else { continue }
             // Columns are fractions of the area (plus their share of the gaps), so scaling the
             // view by the same factor keeps the same columns in view. Then don't leave empty
             // space on the right, as after a close.
@@ -279,21 +282,6 @@ extension WMCore {
         moveFocused(to: n)
     }
 
-    /// `move-workspace-to-display next|prev`: the current workspace goes to that display, and
-    /// you with it. The display it left shows what it showed before. A pinned workspace stays.
-    mutating func moveWorkspaceToDisplay(_ step: DisplayStep) {
-        let n = currentWorkspace
-        guard pinnedDisplay(n) == nil, let d = display(step) else { return }
-        let before = workspaceScreens()
-        let from = ws(n).display
-        // Put here on purpose: plugging its old display back in no longer takes it there.
-        workspaces[n - 1].returnTo = nil
-        workspaces[n - 1].returnShown = false
-        show(n, on: d.key)
-        if shown[from] == nil, let m = chooseShown(for: from) { show(m, on: from) }
-        relocateMoved(before, oldScreens: screens)
-    }
-
     // MARK: - Queries
 
     /// Every display, left to right, for `tw wm displays` and `status`.
@@ -304,8 +292,7 @@ extension WMCore {
             DisplayInfo(id: s.id, uuid: s.uuid, name: s.name, isMain: s.key == main, isBuiltIn: s.isBuiltIn,
                         isFocused: s.key == focused, frame: s.frame, visibleFrame: s.visibleFrame,
                         workspace: shown[s.key],
-                        workspaces: workspaces.filter { $0.display == s.key }.map(\.number),
-                        pinned: config.pins.keys.sorted().filter { pinnedDisplay($0)?.key == s.key })
+                        workspaces: workspaces.filter { $0.display == s.key }.map(\.number))
         }
     }
 }

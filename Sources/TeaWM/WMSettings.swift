@@ -104,7 +104,10 @@ public struct WMSettings: Equatable, Sendable {
         }
 
         c.rules = r.tables("rules") { _, t in readRule(&t) } ?? []
-        r.table("pins") { t in c.pins = readPins(&t) }
+        // Gone since each extra display got a workspace of its own (design 4.6).
+        if r.value("pins") != nil {
+            r.problem("pins", "no longer used: workspaces 1–9 are on the main display and each other display has one of its own; remove it")
+        }
 
         // The core's own checks, for whatever the readers above let through. Rule problems
         // were reported per rule already.
@@ -155,27 +158,6 @@ public struct WMSettings: Equatable, Sendable {
         }
         if rule.workspace.map({ !(1 ... WMCore.workspaceCount).contains($0) }) == true { rule.workspace = nil }
         return rule
-    }
-
-    /// `[wm.pins]`: workspace number = display (design 4.6), e.g. `2 = "external"`.
-    static func readPins(_ t: inout SectionReader) -> [Int: DisplayRef] {
-        var pins: [Int: DisplayRef] = [:]
-        for (name, value) in t.entries() {
-            guard let n = Int(name), (1 ... WMCore.workspaceCount).contains(n) else {
-                t.problem(name, "expected a workspace number from 1 to \(WMCore.workspaceCount)")
-                continue
-            }
-            guard case .string(let text) = value else {
-                t.problem(name, "expected a display: \"main\", \"built-in\", \"external\" or a display UUID, found \(value.typeName)")
-                continue
-            }
-            guard let d = DisplayRef.parse(text) else {
-                t.problem(name, "expected \"main\", \"built-in\", \"external\" or a display UUID (`wm displays` lists them), found \"\(text)\"")
-                continue
-            }
-            pins[n] = d
-        }
-        return pins
     }
 
     /// The design 4.1 defaults, then `[wm.bindings]`: an entry replaces the default on the
@@ -248,21 +230,13 @@ public struct WMSettings: Equatable, Sendable {
         fingers = 3
         direction = "natural"           # fingers left focus right; or "reversed"
         skip_empty = true               # workspace-next/-prev skip empty workspaces
-        wrap = false                    # and stop at 1 and 9
+        wrap = false                    # and stop at the first and last
         preview = true                  # show where a swipe will land while the fingers move
 
         [wm.bindings]
         # Command strings, as for `wm …` on the command line. An entry replaces the default on
         # the same keys; "none" removes one. The defaults:
         \(binds)
-
-        [wm.pins]
-        # Workspaces that always show on one display. A display is "main" (the one with the
-        # menu bar), "built-in", "external" (the first that isn't built in) or a display UUID
-        # from `wm displays`. A pinned workspace whose display isn't connected waits on the
-        # main display. None by default:
-        # 2 = "external"
-        # 5 = "37D8832A-2D66-02CA-B9F7-8F30A301B230"
 
         # [[wm.rules]]                  # in order; later rules win field by field
         # bundle = "com.mitchellh.ghostty"

@@ -74,11 +74,6 @@
     };
   };
 
-  # A display in `[wm.pins]`: one of the aliases, or a display UUID.
-  displayType =
-    types.either (types.enum ["main" "built-in" "external"]) (types.strMatching
-      "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}");
-
   wmType = types.submodule {
     options = {
       enabled = mkOption {
@@ -207,28 +202,6 @@
           ]
         '';
         description = "Window rules, applied in order when a window first appears.";
-      };
-      # `[wm.pins]` (design 4.6): workspace number = display.
-      pins = mkOption {
-        type = types.submodule {
-          options = lib.genAttrs (map toString (lib.range 1 9)) (n:
-            mkOption {
-              type = types.nullOr displayType;
-              default = null;
-              description = "The display workspace ${n} always shows on.";
-            });
-        };
-        default = {};
-        example = {
-          "2" = "external";
-          "5" = "37D8832A-2D66-02CA-B9F7-8F30A301B230";
-        };
-        description = ''
-          Workspaces pinned to a display. A display is `"main"` (the one with the menu bar),
-          `"built-in"`, `"external"` (the first display that isn't built in) or a display UUID
-          as `tea-wm wm displays` prints it. A pinned workspace whose display isn't connected
-          waits on the main display until it is.
-        '';
       };
     };
   };

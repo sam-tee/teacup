@@ -75,17 +75,11 @@ public struct WorkspaceMapEntry: Equatable, Sendable {
     public var pids: [Int32]
     /// No tiled or floating windows: next and previous skip it unless `skip_empty` is off.
     public var isEmpty: Bool
-    /// Shown on another display. Next and previous skip it (4.6).
-    public var isShownElsewhere: Bool
-    /// Pinned to another display, so next and previous skip it too.
-    public var isPinnedElsewhere: Bool
 
-    public init(number: Int, pids: [Int32], isEmpty: Bool, isShownElsewhere: Bool, isPinnedElsewhere: Bool) {
+    public init(number: Int, pids: [Int32], isEmpty: Bool) {
         self.number = number
         self.pids = pids
         self.isEmpty = isEmpty
-        self.isShownElsewhere = isShownElsewhere
-        self.isPinnedElsewhere = isPinnedElsewhere
     }
 }
 
@@ -106,18 +100,16 @@ extension WMCore {
         return StripMap(workspace: n, columns: columns, viewWidth: a.width, viewHeight: a.height)
     }
 
-    /// Every workspace, 1–9, as seen from the focused display.
+    /// The workspaces on the focused display, which next and previous go through (4.6): 1–9
+    /// and any extra display's waiting there on the main display, only its own on another.
     public func workspaceMap() -> [WorkspaceMapEntry] {
-        let here = screen(for: currentWorkspace)?.key
-        return workspaces.map { w in
+        let here = ws(currentWorkspace).display
+        return workspaces.filter { $0.display == here }.map { w in
             var pids: [Int32] = []
             for id in w.columns.flatMap(\.windows) + w.floating {
                 if let p = windows[id]?.pid, !pids.contains(p) { pids.append(p) }
             }
-            let other = w.number != currentWorkspace
-            return WorkspaceMapEntry(number: w.number, pids: pids, isEmpty: w.isEmpty,
-                                     isShownElsewhere: other && isShown(w.number),
-                                     isPinnedElsewhere: other && pinnedDisplay(w.number).map { $0.key != here } == true)
+            return WorkspaceMapEntry(number: w.number, pids: pids, isEmpty: w.isEmpty)
         }
     }
 
@@ -129,7 +121,7 @@ extension WMCore {
 
     /// Where focus would be after `command`, worked out by running it on a copy of the model:
     /// the same path a swipe takes, so the preview can't disagree with it (edges, floating
-    /// focus, skip-empty, wrap, pins, other displays). This model is left as it was.
+    /// focus, skip-empty, wrap, other displays). This model is left as it was.
     public func swipeTarget(after command: Command, at time: TimeInterval) -> SwipeTarget {
         var copy = self
         _ = copy.handle(.command(command), at: time)

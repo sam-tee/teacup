@@ -28,7 +28,6 @@ extension WMCore {
         case .toggleSticky: toggleSticky()
         case .focusDisplay(let d): focusDisplay(d)
         case .moveToDisplay(let d): moveToDisplay(d)
-        case .moveWorkspaceToDisplay(let d): moveWorkspaceToDisplay(d)
         }
     }
 
@@ -197,27 +196,28 @@ extension WMCore {
 
     // MARK: - Workspaces (3.5)
 
-    /// Next or previous by number, skipping empty ones and stopping at the ends unless
-    /// configured otherwise (4.2). With more than one display, also skipping those shown on
-    /// or pinned to another display: next and previous stay on the focused display (4.6).
+    /// Next or previous by number among the workspaces on the focused display, skipping empty
+    /// ones and stopping at the ends unless configured otherwise (4.2). On the main display
+    /// that's 1–9 and any extra display's waiting there; an extra display has only its own,
+    /// so there's nowhere to go (4.6).
     func neighbourWorkspace(_ delta: Int) -> Int? {
-        var n = currentWorkspace
-        let here = screen(for: currentWorkspace)?.key
-        for _ in 1 ..< Self.workspaceCount {
-            n += delta
-            if n > Self.workspaceCount || n < 1 {
+        let here = ws(currentWorkspace).display
+        let order = workspaces.filter { $0.display == here }.map(\.number)
+        guard var i = order.firstIndex(of: currentWorkspace) else { return nil }
+        for _ in 1 ..< max(order.count, 1) {
+            i += delta
+            if !order.indices.contains(i) {
                 guard config.wrap else { return nil }
-                n = n < 1 ? Self.workspaceCount : 1
+                i = i < 0 ? order.count - 1 : 0
             }
-            if isShown(n) { continue }
-            if let pin = pinnedDisplay(n), pin.key != here { continue }
+            let n = order[i]
             if !config.skipEmpty || !ws(n).isEmpty { return n }
         }
         return nil
     }
 
     mutating func moveFocused(to target: Int) {
-        guard (1 ... Self.workspaceCount).contains(target), target != currentWorkspace,
+        guard hasWorkspace(target), target != currentWorkspace,
               let f = focusedWindow, let w = windows[f], !w.isSticky else { return }
         moveWindow(f, to: target, reason: .command)
     }
@@ -227,7 +227,7 @@ extension WMCore {
     /// `followMovedWindow` switches to the target and focuses the window; otherwise the
     /// window keeps focus on the target for when you go there, and the source picks another.
     mutating func moveWindow(_ id: WindowID, to target: Int, reason: FocusReason) {
-        guard (1 ... Self.workspaceCount).contains(target), let w = windows[id], !w.isSticky,
+        guard hasWorkspace(target), let w = windows[id], !w.isSticky,
               let n = workspaceOf(id), n != target else { return }
         let focusedHere = focusedWindow == id
         let wasSourceFocus = wasFocused(id, on: n)

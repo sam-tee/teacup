@@ -35,16 +35,13 @@ public enum Command: Equatable, Sendable, CustomStringConvertible {
     /// Send the focused window to the workspace shown on the next display, and follow it
     /// unless `follow_moved_window` is off.
     case moveToDisplay(DisplayStep)
-    /// Show the current workspace on the next display instead, and go with it. Not for a
-    /// pinned workspace.
-    case moveWorkspaceToDisplay(DisplayStep)
 
     /// Every command name, in the order `help` lists them.
     public static let names = [
         "focus", "swap", "centre", "cycle-width", "toggle-full-width", "fill-screen",
         "toggle-float", "consume", "expel", "workspace", "move-to-workspace",
         "workspace-previous", "workspace-next", "workspace-prev", "focus-window", "toggle-sticky",
-        "focus-display", "move-to-display", "move-workspace-to-display",
+        "focus-display", "move-to-display",
     ]
 
     /// One line per command, for `teacup wm help`.
@@ -53,7 +50,6 @@ public enum Command: Equatable, Sendable, CustomStringConvertible {
         "toggle-full-width", "fill-screen", "toggle-float", "consume", "expel", "workspace N",
         "move-to-workspace N", "workspace-previous", "workspace-next", "workspace-prev",
         "focus-window ID", "toggle-sticky", "focus-display next|prev", "move-to-display next|prev",
-        "move-workspace-to-display next|prev",
     ]
 
     /// The canonical text, which `parse` reads back.
@@ -77,7 +73,6 @@ public enum Command: Equatable, Sendable, CustomStringConvertible {
         case .toggleSticky: "toggle-sticky"
         case .focusDisplay(let d): "focus-display \(d.rawValue)"
         case .moveToDisplay(let d): "move-to-display \(d.rawValue)"
-        case .moveWorkspaceToDisplay(let d): "move-workspace-to-display \(d.rawValue)"
         }
     }
 
@@ -123,9 +118,10 @@ public enum Command: Equatable, Sendable, CustomStringConvertible {
         }
         func workspace(_ make: @escaping (Int) -> Command) -> Result<Command, CommandError> {
             one().flatMap { a in
-                guard let n = Int(a), (1 ... WMCore.workspaceCount).contains(n) else {
-                    return .failure(CommandError(
-                        "\(name): expected a workspace number from 1 to \(WMCore.workspaceCount), found \"\(a)\""))
+                // 1–9, or 10 and up for the extra displays' own: whether one exists is the
+                // core's business, as it comes and goes with the display.
+                guard let n = Int(a), n >= 1 else {
+                    return .failure(CommandError("\(name): expected a workspace number, 1 or more, found \"\(a)\""))
                 }
                 return .success(make(n))
             }
@@ -156,7 +152,6 @@ public enum Command: Equatable, Sendable, CustomStringConvertible {
         case "toggle-sticky": return none(.toggleSticky)
         case "focus-display": return display { .focusDisplay($0) }
         case "move-to-display": return display { .moveToDisplay($0) }
-        case "move-workspace-to-display": return display { .moveWorkspaceToDisplay($0) }
         default:
             var message = "unknown command \"\(name)\""
             if let near = suggestion(for: name) { message += " (did you mean \"\(near)\"?)" }
@@ -216,7 +211,8 @@ public struct DefaultBinding: Equatable, Sendable {
 
 public extension Command {
     /// The design 4.1 bindings, all on `super`. `[wm.bindings]` entries replace these by
-    /// combo. `toggle-sticky` and `move-workspace-to-display` have no default key.
+    /// combo. `toggle-sticky` has no default key. `super-0` is workspace 10, the first extra
+    /// display's own.
     static let defaultBindings: [DefaultBinding] = {
         var b: [DefaultBinding] = []
         for (key, dir) in [("h", "left"), ("j", "down"), ("k", "up"), ("l", "right")] {
@@ -237,11 +233,12 @@ public extension Command {
             DefaultBinding("super-tab", "focus-display next"),
             DefaultBinding("super-shift-tab", "move-to-display next"),
         ]
-        for n in 1 ... WMCore.workspaceCount {
-            b.append(DefaultBinding("super-\(n)", "workspace \(n)"))
+        let numbered = (1 ... WMCore.workspaceCount).map { ("\($0)", $0) } + [("0", 10)]
+        for (key, n) in numbered {
+            b.append(DefaultBinding("super-\(key)", "workspace \(n)"))
         }
-        for n in 1 ... WMCore.workspaceCount {
-            b.append(DefaultBinding("super-shift-\(n)", "move-to-workspace \(n)"))
+        for (key, n) in numbered {
+            b.append(DefaultBinding("super-shift-\(key)", "move-to-workspace \(n)"))
         }
         return b
     }()

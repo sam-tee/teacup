@@ -113,20 +113,18 @@ private func threeColumns() -> Harness {
         #expect(map[3].pids == [30])
     }
 
-    /// With two displays, next and previous skip what the other display shows or has pinned
-    /// (4.6), and the list marks both.
-    @Test func otherDisplaysWorkspacesAreMarked() {
+    /// With two displays, the list is the focused display's workspaces, which next and
+    /// previous go through (4.6): 1–9 on the main one, only its own on another.
+    @Test func theListIsTheFocusedDisplaysWorkspaces() {
         var config = WMConfig()
-        config.pins = [2: .external, 6: .external]
         config.skipEmpty = false
-        let h = Harness(config, screens: [panel, monitor])
-        let map = h.wm.workspaceMap()
-        #expect(map[1].isShownElsewhere && map[1].isPinnedElsewhere)
-        #expect(!map[5].isShownElsewhere && map[5].isPinnedElsewhere)
-        #expect(map.filter(\.isShownElsewhere).map(\.number) == [2])
-        #expect(map.filter(\.isPinnedElsewhere).map(\.number) == [2, 6])
-        #expect(predicted(h, "workspace-next").workspace == 3)
+        var h = Harness(config, screens: [panel, monitor])
+        #expect(h.wm.workspaceMap().map(\.number) == Array(1 ... 9))
+        #expect(predicted(h, "workspace-next").workspace == 2)
         #expect(h.wm.focusedScreen?.id == 1)
+        h.cmd("focus-display next")
+        #expect(h.wm.workspaceMap().map(\.number) == [10])
+        #expect(predicted(h, "workspace-next").workspace == 10)
     }
 }
 

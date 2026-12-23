@@ -115,7 +115,6 @@ A few things work slightly differently in nix:
 - **Combos with a `-` are plain attribute names:** `keybinds.super-enter = "…";`.
 - **Double quotes in a command:** use `''…''` strings, as in `super-b = ''open -a "Safari"'';`.
 - **`wm.rules`** is a list of attribute sets. Fields you leave out stay out of the TOML.
-- **`wm.pins`** takes workspace numbers as strings: `wm.pins."2" = "external";`.
 - **Unknown keys fail the build:** in a typed section when nix evaluates it, and anywhere else (an unknown section, say) at `config check`.
 - **With `split = true`,** the config is also checked by `teacup config check`, which sees both apps' sections, so a utility hotkey on a key the window manager uses fails the build too.
 

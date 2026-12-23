@@ -61,53 +61,6 @@ public struct Screen: Codable, Equatable, Sendable {
     }
 }
 
-/// A display named in `[wm.pins]` (design 4.6).
-public enum DisplayRef: Equatable, Sendable, CustomStringConvertible {
-    /// The main display: the one with the menu bar, at the origin.
-    case main
-    /// The laptop's own panel.
-    case builtIn
-    /// The first display that isn't built in, preferring one that isn't the main display, so
-    /// it means the second monitor on a desktop Mac too.
-    case external
-    /// A display UUID, as `tw wm displays` prints it.
-    case uuid(String)
-
-    public static func parse(_ text: String) -> DisplayRef? {
-        let t = text.trimmingCharacters(in: .whitespaces)
-        switch t.lowercased() {
-        case "main": return .main
-        case "built-in", "builtin": return .builtIn
-        case "external": return .external
-        default:
-            return UUID(uuidString: t) != nil ? .uuid(t.uppercased()) : nil
-        }
-    }
-
-    public var description: String {
-        switch self {
-        case .main: "main"
-        case .builtIn: "built-in"
-        case .external: "external"
-        case .uuid(let u): u
-        }
-    }
-
-    /// The display this names among `screens`, if it's connected.
-    public func resolve(in screens: [Screen]) -> Screen? {
-        switch self {
-        case .main: return screens.first
-        case .builtIn: return screens.first(where: \.isBuiltIn)
-        case .external:
-            let main = screens.first?.id
-            return Displays.arranged(screens.filter { !$0.isBuiltIn }).min { a, b in
-                (a.id == main ? 1 : 0) < (b.id == main ? 1 : 0)
-            }
-        case .uuid(let u): return screens.first { $0.uuid?.uppercased() == u }
-        }
-    }
-}
-
 /// `mouse_follows_focus` (design 4.3).
 public enum MouseFollowsFocus: String, Codable, CaseIterable, Sendable {
     /// Never move the pointer.
@@ -258,10 +211,6 @@ public struct WMConfig: Equatable, Sendable {
     /// The built-in Bitwarden passkey rule (`WMRule.bitwardenPasskey`).
     public var bitwardenPasskeyRule = true
 
-    /// `[wm.pins]`: workspaces that always show on one display (design 4.6). A pinned
-    /// workspace whose display isn't connected lives on the main display until it returns.
-    public var pins: [Int: DisplayRef] = [:]
-
     public init() {}
 
     /// Every rule in the order they're applied: the built-in ones first.
@@ -289,9 +238,6 @@ public struct WMConfig: Equatable, Sendable {
         if quitActivationWindow < 0 { out.append("quit_activation_window: can't be negative") }
         for (i, r) in rules.enumerated() {
             out += r.problems().map { "rules[\(i)].\($0)" }
-        }
-        for n in pins.keys.sorted() where !(1 ... WMCore.workspaceCount).contains(n) {
-            out.append("pins: \(n) isn't a workspace; expected 1 to \(WMCore.workspaceCount)")
         }
         return out
     }
