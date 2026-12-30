@@ -21,6 +21,11 @@ usage: spike <test> [args]
          server's list for the app.
   gestures [--fingers N] [--no-scroll] [--seconds N]
       5. log gesture and scroll events with phases and finger deltas.
+  hotkeys [--swallow] [--seconds N]
+      6. log Carbon hotkeys next to event taps, with the Secure Input state, to see which
+         still work in a focused password field. --swallow eats ⌃⌥K in a session
+         tap: hold it while a password field takes the focus, to see whether the repeats of a
+         swallowed press fire a hotkey.
 
 APP is a name ("Finder"), bundle ID or pid. All need Accessibility: run from a terminal,
 it's the terminal app's grant that counts.
@@ -35,6 +40,7 @@ case "park": runPark(arguments)
 case "fullscreen": runFullscreen(arguments)
 case "tabs": runTabs(arguments)
 case "gestures": runGestures(arguments)
+case "hotkeys": runHotkeys(arguments)
 case "help", "-h", "--help": print(usage)
 default:
     FileHandle.standardError.write(Data("unknown test '\(test)'\n\n\(usage)\n".utf8))
