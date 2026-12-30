@@ -41,6 +41,8 @@ struct StatusReport: Codable {
         var gestures: String?
         /// How many `[keybinds]`, and which app runs them (TeaUtils, in the split pair).
         var keybinds: String?
+        /// The bindings registered as Carbon hotkeys, which work in password fields.
+        var hotkeys: String?
     }
 
     struct BindingInfo: Codable {
@@ -106,6 +108,7 @@ struct StatusReport: Codable {
         }
         if let g = input.gestures { row("  gestures", g) }
         row("  bindings", "\(input.bindings)")
+        if let h = input.hotkeys { row("  hotkeys", h) }
         if let k = input.keybinds { row("  keybinds", k) }
         row("  subscribers", "\(input.subscribers) (gestures, scrolling and pointer)")
         if !bindings.isEmpty {

@@ -27,6 +27,9 @@ import os
 /// rewriter). So the WM always sees a scroll's deltas as macOS made them, never reversed, and
 /// only what it lets through gets reversed.
 ///
+/// While Secure Input is on (a focused password field) macOS keeps key presses from every tap,
+/// so the bindings are registered as Carbon hotkeys too; see `SecureInputHotkeys`.
+///
 /// Rules the tap keeps, because it sits in front of every app:
 ///  * **Swallow only teacup's own keys.** Spike 1 found that a session tap that swallows an
 ///    event stops it before Carbon hotkeys are matched, so anything else it held back would
@@ -62,7 +65,12 @@ public final class InputCentre {
     /// What the gesture events decoded to, for `status`: where swipes stop if they do.
     public private(set) var gestureStats = GestureStats()
     private let shared = TapShared()
-    private var tap: InputTap?
+    private var tap: InputTap? {
+        didSet { updateHotkeys() }
+    }
+    /// The bindings again, for password fields. Registered exactly while there's a tap, so
+    /// without Accessibility no keys are taken for bindings that couldn't do their work.
+    private lazy var hotkeys = SecureInputHotkeys { [shared] in shared.snapshot.lastSwallowed }
     /// The gesture and scroll tap (main run loop). Its state is main-actor only.
     private var gesturePort: CFMachPort?
     private var gestureSource: CFRunLoopSource?
@@ -103,7 +111,13 @@ public final class InputCentre {
 
     func setBindings(_ table: BindingTable) {
         shared.update { $0.table = table }
+        updateHotkeys()
     }
+
+    private func updateHotkeys() { hotkeys.update(tap == nil ? .empty : bindings) }
+
+    /// For `status`.
+    var hotkeySummary: String { hotkeys.summary }
 
     /// Lets a module flip scroll events before apps see them (reverse mouse scroll); nil
     /// removes it. One at a time: the last one set wins. It runs on the session tap's thread
@@ -576,6 +590,8 @@ final class TapShared: @unchecked Sendable {
         var lastSwipeSample: TimeInterval = -.infinity
         /// Flips scroll events on the session tap (reverse mouse scroll); nil leaves them alone.
         var scrollRewriter: ScrollRewriter?
+        /// So the Carbon hotkeys can tell a new press from one the tap already ran.
+        var lastSwallowed: SwallowedPress?
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: Snapshot())
@@ -676,6 +692,11 @@ private final class InputTap: @unchecked Sendable {
         if let runLoop { CFRunLoopStop(runLoop) }
     }
 
+    private func noteSwallowed(_ code: UInt16, isRepeat: Bool) {
+        let press = SwallowedPress(keyCode: code, keyUps: SecureInputHotkeys.keyUps, time: Self.now(), isRepeat: isRepeat)
+        shared.update { $0.lastSwallowed = press }
+    }
+
     /// Runs on the tap thread, for every event in the mask: keep it short.
     func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         // Control messages, not real events: re-enable and pass through. One window-server
@@ -700,6 +721,7 @@ private final class InputTap: @unchecked Sendable {
                 // belong to the binding, not to the focused app.
                 if isRepeat, pressed.contains(code) {
                     swallow = true
+                    noteSwallowed(code, isRepeat: true)
                     break
                 }
                 // A press we let through: its keyUp must go through too.
@@ -708,6 +730,7 @@ private final class InputTap: @unchecked Sendable {
             }
             swallow = true
             pressed.insert(code)
+            noteSwallowed(code, isRepeat: isRepeat)
             if !isRepeat || binding.repeats { callbacks.fire(binding) }
         case .keyUp:
             let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))

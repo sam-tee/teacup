@@ -77,7 +77,7 @@ hold = "super"      # the default
 - **Scrolling** while holding Caps Lock carries the modifiers too, so Caps Lock + scroll is `super` + scroll.
 - **Accessibility** is needed. Until it's granted, Caps Lock works as normal.
 - **How it works:** while it's on, teacup maps Caps Lock to F18 on every keyboard (with macOS's own `hidutil`), then turns F18 into the tap key or the held modifiers. When you switch it off or quit, the mapping comes off, and any Caps Lock mapping you had before (say, Caps Lock → Escape) comes back. If something else changes the mapping, teacup puts its own back within 15 seconds.
-- **Not handled:** password fields with secure input on may not see the held modifiers.
+- **Not handled:** password fields. While one has focus, macOS hides key presses from teacup (*secure input*), so neither the tap nor the hold works. Key bindings still do, with the real modifier keys.
 
 Don't run another tool that remaps Caps Lock at the same time. More in [Troubleshooting › Caps Lock](troubleshooting.md#caps-lock).
 

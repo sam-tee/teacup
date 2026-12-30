@@ -52,6 +52,7 @@ teacup needs **Accessibility**, and the colour picker also needs **Screen Record
 
 - **Check `status`.** It lists every binding teacup has registered (the `bind` lines), and which app runs your `[keybinds]`.
 - **Accessibility** must be granted, or no keys work.
+- **Password fields.** Key bindings work in them, but Caps Lock tap-hold doesn't: press the real modifiers there. If a binding fails only in password fields, look at the `hotkeys` line in `status`, which names any binding macOS wouldn't register. If another app has a shortcut on the same keys, both may react there, because teacup can't hold the key back from it.
 - **Another app's shortcut stopped working.** A teacup binding takes its keys before other apps see them. Move or remove the binding (`"none"` removes a window-manager default; see [wm.bindings](configuration.md#window-manager-keys)).
 - **A keybind command does nothing.** Its output and errors go to the log: `log stream --predicate 'category == "keybinds"'`. Commands run with `/bin/sh` in your home directory, with the nix and Homebrew directories added to `PATH`.
 - **With TeaWM.app and TeaUtils.app,** TeaUtils.app runs `[keybinds]`, and needs its own Accessibility grant to do so. Until it has one, neither app runs them.
