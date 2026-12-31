@@ -96,23 +96,33 @@ enum AX {
         return checked(e) { AXUIElementIsAttributeSettable(e, name as CFString, &settable) } == .success && settable.boolValue
     }
 
+    struct TimedOut: Error {}
+
     /// Everything the core wants to know about a window (`WindowFacts`), or nil if it isn't a
-    /// window or has no ID. `appHidden` folds ⌘H into "minimised", as the core expects.
-    static func facts(_ w: AXUIElement, id: WindowID, pid: pid_t, bundleID: String?, appHidden: Bool) -> WindowFacts? {
-        guard string(w, kAXRoleAttribute) == kAXWindowRole else { return nil }
-        let subrole = string(w, kAXSubroleAttribute) ?? "AXUnknown"
+    /// window or has no ID. `appHidden` folds ⌘H into "minimised", as the core expects. Throws
+    /// if the app didn't answer in time: a missing answer isn't a fact about the window.
+    static func facts(_ w: AXUIElement, id: WindowID, pid: pid_t, bundleID: String?, appHidden: Bool) throws -> WindowFacts? {
+        /// `body`'s answer, unless one of its calls hit the messaging timeout.
+        func read<T>(_ body: () -> T) throws -> T {
+            let before = AXTimeouts.count(pid)
+            let value = body()
+            if AXTimeouts.count(pid) != before { throw TimedOut() }
+            return value
+        }
+        guard try read({ string(w, kAXRoleAttribute) }) == kAXWindowRole else { return nil }
+        let subrole = try read { string(w, kAXSubroleAttribute) } ?? "AXUnknown"
         // Fixed-size windows float (design 3.6). No zoom button, or a size that can't be set,
         // marks them. Min size equal to max size isn't readable through AX; such windows
         // normally also lack a zoom button.
-        let resizable = isSettable(w, kAXSizeAttribute) && element(w, kAXZoomButtonAttribute) != nil
-        return WindowFacts(
+        let resizable = try read { isSettable(w, kAXSizeAttribute) && element(w, kAXZoomButtonAttribute) != nil }
+        return try WindowFacts(
             id: id, pid: pid, bundleID: bundleID,
-            title: string(w, kAXTitleAttribute) ?? "",
+            title: read { string(w, kAXTitleAttribute) } ?? "",
             subrole: subrole,
             isResizable: resizable,
-            frame: frame(w) ?? Rect(x: 0, y: 0, width: 0, height: 0),
-            isMinimised: appHidden || (bool(w, kAXMinimizedAttribute) ?? false),
-            isFullscreen: bool(w, fullScreen) ?? false
+            frame: read { frame(w) } ?? Rect(x: 0, y: 0, width: 0, height: 0),
+            isMinimised: appHidden || (read { bool(w, kAXMinimizedAttribute) } ?? false),
+            isFullscreen: read { bool(w, fullScreen) } ?? false
         )
     }
 }
@@ -135,6 +145,8 @@ enum AXTimeouts {
         let name = NSRunningApplication(processIdentifier: app)?.localizedName ?? "pid \(app)"
         AppWorker.log.notice("AX timeout: \(name, privacy: .public) (\(n) so far)")
     }
+
+    static func count(_ pid: pid_t) -> Int { counts.withLock { $0[pid] ?? 0 } }
 
     static var byPid: [pid_t: Int] { counts.withLock { $0 } }
 }

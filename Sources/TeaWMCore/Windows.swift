@@ -173,11 +173,12 @@ extension WMCore {
     }
 
     /// Takes a window out of its column; the column goes too if that leaves it empty.
-    /// Returns where it was and the column's width, for minimised windows to come back to.
+    /// Returns where it was and the column's width (and the one `toggle-full-width` goes back
+    /// to), for minimised windows to come back to.
     @discardableResult
-    mutating func removeFromStrip(_ id: WindowID) -> (workspace: Int, column: Int, width: SavedWidth, columnRemoved: Bool)? {
+    mutating func removeFromStrip(_ id: WindowID) -> (workspace: Int, column: Int, width: SavedWidth, previous: SavedWidth?, columnRemoved: Bool)? {
         guard case .tiled(let n, let c, let r)? = locate(id) else { return nil }
-        let width = ws(n).columns[c].saved
+        let width = ws(n).columns[c].saved, previous = ws(n).columns[c].previous
         var removed = false
         withWorkspace(n) { ws in
             ws.columns[c].windows.remove(at: r)
@@ -185,6 +186,8 @@ extension WMCore {
                 ws.columns.remove(at: c)
                 removed = true
             } else {
+                // The active window stays the active one when a window above it goes.
+                if r < ws.columns[c].activeRow { ws.columns[c].activeRow -= 1 }
                 ws.columns[c].activeRow = min(ws.columns[c].activeRow, ws.columns[c].windows.count - 1)
                 ws.columns[c].forcedWidth = nil
             }
@@ -193,7 +196,7 @@ extension WMCore {
             pullBack(workspace: n)
             applyAutoRule(n, inserted: nil)
         }
-        return (n, c, width, removed)
+        return (n, c, width, previous, removed)
     }
 
     // MARK: - Closing
@@ -315,7 +318,7 @@ extension WMCore {
         } else {
             guard let r = removeFromStrip(id) else { return }
             near = (r.column, r.columnRemoved)
-            entry = AwayEntry(id: id, column: r.column, width: r.width, wasFloating: false)
+            entry = AwayEntry(id: id, column: r.column, width: r.width, previous: r.previous, wasFloating: false)
         }
         withWorkspace(n) { $0.away.append(entry) }
         forgetFocus(id)
@@ -335,10 +338,11 @@ extension WMCore {
         guard case .away(let n)? = locate(id), let entry = ws(n).away.first(where: { $0.id == id }) else { return }
         withWorkspace(n) { $0.away.removeAll { $0.id == id } }
         if entry.wasFloating {
+            if let s = screen(for: n) { bringFloatBack(id, to: s) }
             withWorkspace(n) { $0.floating.append(id) }
         } else {
             var col = Column(windows: [id], width: entry.width.spec, source: entry.width.source)
-            col.activeRow = 0
+            col.previous = entry.previous
             insertColumn(col, into: n, at: entry.column)
         }
         remember(id, on: n, onlyIfNone: true)

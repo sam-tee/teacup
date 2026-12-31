@@ -39,6 +39,9 @@ extension WMCore {
         if w.isHidden { restore(id) }
         if target != currentWorkspace { switchTo(target, reason: .external) }
         setFocus(id, reason: .external)
+        // Still away: fullscreen with the `ignore` policy. macOS has its Space in front, and
+        // focusing anything on its workspace would pull you back off it.
+        if windows[id]?.isAway == true { step.keepMacOSFocus = true }
     }
 
     // MARK: - Focus follows mouse
@@ -110,6 +113,10 @@ extension WMCore {
         guard !new.isEmpty else { return }
         let before = workspaceScreens()
         let oldScreens = screens
+        // Floating windows can be on another display than their workspace's.
+        let floatHomes = workspaces.flatMap { w in
+            w.floating.map { id in (id, w.number, windows[id]?.floatFrame.flatMap { Displays.holder(of: $0, in: oldScreens) }) }
+        }
         // Sticky windows are wherever they are, on whichever display: they move with it.
         let stickyHomes = sticky.map { id in
             (id, windows[id]?.floatFrame.flatMap { Displays.holder(of: $0, in: oldScreens) } ?? before[currentWorkspace])
@@ -121,6 +128,12 @@ extension WMCore {
         // Only where the display really changed: a wake with the same display leaves a
         // centred strip or a window hanging off the edge alone.
         relocateMoved(before, oldScreens: oldScreens)
+        // Those whose workspace's display didn't change, but the one they're on did or went.
+        for (id, n, old) in floatHomes {
+            guard let old, let home = screen(for: n), before[n]?.hasSameGeometry(as: home) == true else { continue }
+            let s = screen(key: old.key) ?? home
+            if !old.hasSameGeometry(as: s) { carryFloat(id, from: old, to: s, oldScreens: oldScreens) }
+        }
         for (id, old) in stickyHomes {
             guard let old else { continue }
             let s = screen(key: old.key) ?? new[0]

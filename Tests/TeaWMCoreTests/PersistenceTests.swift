@@ -275,3 +275,28 @@ import Testing
         _ = try JSONEncoder().encode(spaces)
     }
 }
+
+@Suite struct HiddenRescueTests {
+    @Test func aHiddenAppsParkedWindowIsBroughtBack() throws {
+        var h = Harness()
+        h.open(1)
+        h.open(2)
+        h.cmd("workspace 2")
+        let parked = try #require(h.applied[2])
+        #expect(!laptop.visibleFrame.contains(parked))
+        h.readBack(1, h.applied[1]!)
+        h.readBack(2, parked)
+        h.send(.windowMinimised(2)) // ⌘H reports it the same way
+        let r = try #require(h.wm.rescueFrames()[2])
+        #expect(laptop.visibleFrame.contains(r, tolerance: 0))
+        #expect(r.size == parked.size)
+    }
+
+    @Test func aWindowInTheDockThatWasOnScreenIsLeftAlone() {
+        var h = Harness()
+        h.open(1)
+        h.readBack(1, h.applied[1]!)
+        h.send(.windowMinimised(1))
+        #expect(h.wm.rescueFrames().isEmpty)
+    }
+}

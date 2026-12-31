@@ -992,3 +992,84 @@ private func warpsToDisplay(_ e: [Effect]) -> [ScreenID] {
         #expect(h.wm.displayList().map(\.workspaces) == [Array(1 ... 9)])
     }
 }
+
+// MARK: - Floating windows left on a display that goes
+
+/// On `Harness`, not `Desk`: a floating window dragged to another display stays on its own
+/// workspace, which `Desk`'s invariants don't allow for.
+@Suite struct StrandedFloatTests {
+    private let there = rect(2200, 300, 600, 400)
+
+    /// Workspace 1's floating window 2, dragged onto the external display.
+    private func dragged() -> Harness {
+        var h = Harness(screens: [lap, ext])
+        h.open(1)
+        h.open(2, resizable: false, frame: rect(100, 100, 600, 400))
+        h.send(.frameReported(2, there, requested: nil))
+        #expect(h.frame(2) == there)
+        return h
+    }
+
+    @Test func unpluggingBringsItAlong() throws {
+        var h = dragged()
+        h.send(.screensChanged([lap]))
+        let r = try #require(h.frame(2))
+        #expect(lap.visibleFrame.contains(r))
+        #expect(r.size == there.size)
+    }
+
+    @Test func aDisplayThatOnlyMovedTakesItAlong() {
+        var h = dragged()
+        let lower = Screen(id: 2, frame: rect(1680, 200, 2560, 1440), uuid: uuidE, name: "LG UltraFine")
+        h.send(.screensChanged([lap, lower]))
+        #expect(h.frame(2) == rect(2200, 500, 600, 400))
+    }
+
+    @Test func theSameDisplaysAgainLeaveItAlone() {
+        var h = dragged()
+        // Hanging off the edge, too: a wake mustn't pull it in.
+        let hanging = rect(4000, 1200, 600, 400)
+        h.send(.frameReported(2, hanging, requested: nil))
+        h.send(.screensChanged([lap, ext]))
+        #expect(h.frame(2) == hanging)
+    }
+
+    @Test func aRestartWithoutTheDisplayBringsItBack() throws {
+        let h = dragged()
+        var r = Harness(screens: [lap], snapshot: h.wm.snapshot())
+        r.send(.syncWindows([facts(1), facts(2, resizable: false)], focused: nil))
+        let f = try #require(r.frame(2))
+        #expect(lap.visibleFrame.contains(f))
+    }
+
+    @Test(arguments: ["toggle-float", "toggle-sticky"])
+    func aTiledWindowFloatsAgainOnADisplayThatIsThere(command: String) throws {
+        var h = dragged()
+        h.cmd("toggle-float") // tiled now, remembering where it floated
+        h.send(.screensChanged([lap]))
+        h.cmd(command)
+        let r = try #require(h.frame(2))
+        #expect(lap.visibleFrame.contains(r))
+    }
+
+    @Test func aTiledWindowMovedToAnotherDisplayFloatsThere() throws {
+        var h = Harness(screens: [lap, ext])
+        h.open(1)
+        h.open(2)
+        h.cmd("toggle-float")
+        h.cmd("toggle-float")
+        h.cmd("move-to-display next")
+        h.cmd("toggle-float")
+        let r = try #require(h.frame(2))
+        #expect(ext.visibleFrame.contains(r))
+    }
+
+    @Test func aMinimisedOneComesBackOnADisplayThatIsThere() throws {
+        var h = dragged()
+        h.send(.windowMinimised(2))
+        h.send(.screensChanged([lap]))
+        h.send(.windowRestored(2))
+        let r = try #require(h.frame(2))
+        #expect(lap.visibleFrame.contains(r))
+    }
+}
