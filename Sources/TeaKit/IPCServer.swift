@@ -30,8 +30,19 @@ final class IPCServer: @unchecked Sendable {
         while true {
             let client = accept(listenFD, nil, nil)
             if client < 0 {
-                if errno == EINTR { continue }
-                return
+                switch errno {
+                case EBADF, EINVAL, ENOTSOCK: // closed by `stop`
+                    return
+                case EINTR, ECONNABORTED:
+                    continue
+                default:
+                    // Out of file descriptors or memory, say: that can pass, and without this
+                    // loop the CLI would be cut off until a restart.
+                    let e = errno
+                    ipcLog.error("accept failed: \(String(cString: strerror(e)), privacy: .public); trying again")
+                    usleep(200_000)
+                    continue
+                }
             }
             var one: Int32 = 1
             setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))

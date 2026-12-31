@@ -447,3 +447,32 @@ import Testing
         #expect(h.info(2)?.layout == .floating)
     }
 }
+
+@Suite struct FocusLeftBehindTests {
+    /// Three windows a sync found: only the focused one has ever had focus.
+    private func synced(_ list: [WindowFacts], focused: WindowID?, _ config: WMConfig = WMConfig()) -> Harness {
+        var h = Harness(config)
+        h.send(.syncWindows(list, focused: focused))
+        return h
+    }
+
+    @Test(arguments: [true, false]) func movingAWindowAwayLeavesFocusOnItsNeighbour(follow: Bool) {
+        var config = WMConfig()
+        config.followMovedWindow = follow
+        var h = synced([facts(1), facts(2), facts(3)], focused: 1, config)
+        h.cmd("move-to-workspace 2")
+        #expect(h.current == (follow ? 2 : 1))
+        let e = h.cmd("workspace 1")
+        #expect(h.focused == 2)
+        #expect(!e.clearsFocus)
+        h.cmd("focus right")
+        #expect(h.focused == 3)
+    }
+
+    @Test func focusFindsAColumnWhenNoTiledWindowHasHadFocus() {
+        var h = synced([facts(1, resizable: false), facts(2)], focused: 1)
+        #expect(h.focused == 1)
+        h.cmd("focus left")
+        #expect(h.focused == 2)
+    }
+}

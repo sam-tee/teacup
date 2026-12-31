@@ -261,6 +261,13 @@ extension WMCore {
         windows[id]?.floatFrame = f
     }
 
+    /// Moves a floating window's frame inside `s` if it's on no display (the one it was on has
+    /// gone since). One that's partly on a display is where you left it.
+    mutating func bringFloatBack(_ id: WindowID, to s: Screen) {
+        guard let f = windows[id]?.floatFrame, Displays.holder(of: f, in: screens) == nil else { return }
+        windows[id]?.floatFrame = f.clamped(into: s.visibleFrame).rounded()
+    }
+
     /// Switches focus to `id` wherever it is: on another display's workspace, focus moves to
     /// that display (hover, clicks, a window going fullscreen there).
     mutating func focusAnywhere(_ id: WindowID, reason: FocusReason) {

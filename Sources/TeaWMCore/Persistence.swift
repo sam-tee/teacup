@@ -27,7 +27,7 @@ extension WMCore {
                 focusHistory: w.focusHistory.compactMap { windows[$0]?.key },
                 floating: w.floating.map { FloatingSnapshot(window: ref($0), frame: windows[$0]?.floatFrame) },
                 minimised: w.away.map {
-                    AwaySnapshot(window: ref($0.id), column: $0.column, width: $0.width,
+                    AwaySnapshot(window: ref($0.id), column: $0.column, width: $0.width, previous: $0.previous,
                                  wasFloating: $0.wasFloating, frame: windows[$0.id]?.floatFrame)
                 },
                 shown: several && isShown(w.number) ? true : nil,
@@ -159,7 +159,7 @@ extension WMCore {
                 windows[id]?.isHidden = true // `update` brings it back if it isn't any more
                 windows[id]?.isFloating = a.wasFloating
                 windows[id]?.floatFrame = a.frame
-                away.append(AwayEntry(id: id, column: a.column, width: a.width, wasFloating: a.wasFloating))
+                away.append(AwayEntry(id: id, column: a.column, width: a.width, previous: a.previous, wasFloating: a.wasFloating))
             }
             withWorkspace(n) { ws in
                 ws.columns = columns
@@ -174,6 +174,14 @@ extension WMCore {
         if hasWorkspace(snap.current) { currentWorkspace = snap.current }
         previousWorkspace = snap.previous.flatMap { hasWorkspace($0) ? $0 : nil }
         restoreDisplays(snap)
+        // A floating window saved on a display that isn't here now.
+        for w in workspaces {
+            guard let s = screen(for: w.number) else { continue }
+            for id in w.floating { bringFloatBack(id, to: s) }
+        }
+        if let s = screen(for: currentWorkspace) {
+            for id in sticky { bringFloatBack(id, to: s) }
+        }
         handled = Set(snap.handled)
         for id in windows.keys { if let k = windows[id]?.key { handled.insert(k) } }
     }
@@ -198,15 +206,23 @@ extension WMCore {
     /// Frames that bring every window back on screen, for quit (including turning the WM
     /// off) and `teacup wm rescue` (4.9). Each window gets the frame it has on its own
     /// workspace (as if that were shown), moved and if need be shrunk into its screen's
-    /// visible frame. Minimised and fullscreen windows are left alone.
+    /// visible frame. Fullscreen windows are left alone, and so are minimised and hidden ones,
+    /// unless they were parked when they went (another workspace's window whose app you hid):
+    /// nothing else would bring those back on screen.
     public func rescueFrames() -> [WindowID: Rect] {
         var out: [WindowID: Rect] = [:]
         for w in workspaces {
             guard let s = screen(for: w.number) else { continue }
             for (id, r) in arrange(w.number) { out[id] = r.clamped(into: s.visibleFrame).rounded() }
+            for id in w.away.map(\.id) {
+                guard let m = windows[id], !m.isFullscreen, let r = m.reportedFrame,
+                      Displays.isSliverEverywhere(r, in: screens, sliver: config.parkingSliver) else { continue }
+                let back = m.isFloating ? m.floatFrame ?? r : r
+                out[id] = back.clamped(into: s.visibleFrame).rounded()
+            }
         }
         if let current = screen(for: currentWorkspace) {
-            for id in sticky where !(windows[id]?.isAway ?? true) {
+            for id in sticky where !(windows[id]?.isUnplaced ?? true) {
                 // Onto the display it's on.
                 let f = floatFrame(id, on: current)
                 let s = Displays.holder(of: f, in: screens) ?? current

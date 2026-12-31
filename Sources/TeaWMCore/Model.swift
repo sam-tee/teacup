@@ -127,6 +127,8 @@ struct ManagedWindow: Sendable {
     var key: WindowKey { WindowKey(id: id, pid: pid) }
     /// Out of the strip and the floating layer: minimised, or fullscreen with `ignore`.
     var isAway: Bool { isHidden || (isFullscreen && fullscreenPolicy == .ignore) }
+    /// Not somewhere teacup can put it: away, or fullscreen on a Space of its own.
+    var isUnplaced: Bool { isHidden || isFullscreen }
 
     init(facts: WindowFacts) {
         id = facts.id
@@ -171,6 +173,8 @@ struct AwayEntry: Sendable, Equatable {
     /// The column index it left from; it returns there as its own column.
     var column: Int
     var width: SavedWidth
+    /// Its column's `previous`.
+    var previous: SavedWidth?
     var wasFloating: Bool
 }
 

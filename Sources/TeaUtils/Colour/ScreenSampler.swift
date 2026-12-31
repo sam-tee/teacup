@@ -43,7 +43,6 @@ final class ScreenSampler: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         }
         // Without our own app in the exclusion list the loupe would sample itself.
         guard !me.isEmpty else { throw PickerError.captureFailed }
-        var started: [Display] = []
         for display in content.displays {
             guard let screen = NSScreen.screens.first(where: { $0.displayID == display.displayID }) else { continue }
             let scale = screen.backingScaleFactor
@@ -58,10 +57,12 @@ final class ScreenSampler: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
             let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: [])
             let stream = SCStream(filter: filter, configuration: cfg, delegate: self)
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+            // Known before it starts: a display where nothing changes sends only one frame, which
+            // may come before the other displays are running. It also lets `stop` stop them all
+            // if a later one fails.
+            lock.withLock { displays.append(Display(id: display.displayID, frame: screen.frame, stream: stream)) }
             try await stream.startCapture()
-            started.append(Display(id: display.displayID, frame: screen.frame, stream: stream))
         }
-        lock.withLock { displays = started }
     }
 
     func stop() {

@@ -41,13 +41,13 @@ extension WMCore {
 
     mutating func focus(_ d: Direction) {
         let n = currentWorkspace
-        guard let f = focusedWindow else { return }
-        guard case .tiled(_, let c, let r)? = locate(f) else {
-            // From a floating window, any direction goes back to the strip's active column.
-            if let c = activeColumn(on: n) { focusColumn(c) }
+        let cols = ws(n).columns
+        guard let f = focusedWindow, case .tiled(_, let c, let r)? = locate(f) else {
+            // From a floating window (or none), any direction goes back to the strip's active
+            // column, or its first if none has had focus yet.
+            if let c = activeColumn(on: n) ?? cols.indices.first { focusColumn(c) }
             return
         }
-        let cols = ws(n).columns
         switch d {
         case .left where c > 0: focusColumn(c - 1)
         case .right where c + 1 < cols.count: focusColumn(c + 1)
@@ -124,10 +124,7 @@ extension WMCore {
         case .tiled?:
             removeFromStrip(f)
             windows[f]?.isFloating = true
-            if w.floatFrame == nil, let s = screen(for: n) {
-                let frame = centred(w.naturalSize, on: s)
-                windows[f]?.floatFrame = frame
-            }
+            placeFloat(f, on: n)
             withWorkspace(n) { $0.floating.append(f) }
         case .floating?, .sticky?:
             sticky.removeAll { $0 == f }
@@ -141,6 +138,15 @@ extension WMCore {
         setFocus(f, reason: .command)
     }
 
+    /// Gives a tiled window about to float a frame: where it last floated (brought onto this
+    /// display if the one it was on has gone), else centred.
+    mutating func placeFloat(_ id: WindowID, on n: Int) {
+        guard let w = windows[id], let s = screen(for: n) else { return }
+        let frame = w.floatFrame ?? centred(w.naturalSize, on: s)
+        windows[id]?.floatFrame = frame
+        bringFloatBack(id, to: s)
+    }
+
     mutating func toggleSticky() {
         guard let f = focusedWindow, let w = windows[f], !w.isFullscreen else { return }
         let n = currentWorkspace
@@ -152,10 +158,7 @@ extension WMCore {
             // Sticky windows float: a tiled one can't be in every strip.
             if case .tiled? = locate(f) {
                 removeFromStrip(f)
-                if w.floatFrame == nil, let s = screen(for: n) {
-                    let frame = centred(w.naturalSize, on: s)
-                    windows[f]?.floatFrame = frame
-                }
+                placeFloat(f, on: n)
             }
             withWorkspace(n) { $0.floating.removeAll { $0 == f } }
             windows[f]?.isFloating = true
@@ -248,6 +251,8 @@ extension WMCore {
             return
         }
         forgetFocus(id)
+        // Whether or not you follow the window: the source needs a focus to come back to.
+        if wasSourceFocus { refocus(after: n, near: near) }
         if target == currentWorkspace {
             // Dragged onto the workspace you're on (from another display): focus it, like a click.
             setFocus(id, reason: reason)
@@ -258,12 +263,11 @@ extension WMCore {
                 switchTo(target, reason: reason)
                 setFocus(id, reason: reason)
                 if !focusedHere { step.refocus = true }
-            } else if wasSourceFocus {
-                refocus(after: n, near: near)
             }
         }
-        // A floating window going to a workspace on another display goes there too.
-        if screens.count > 1, case .floating(let m)? = locate(id), let from = screen(for: n), let to = screen(for: m),
+        // A floating window going to a workspace on another display goes there too, as does the
+        // place a tiled one goes back to when it floats again.
+        if screens.count > 1, let m = workspaceOf(id), let from = screen(for: n), let to = screen(for: m),
            let frame = windows[id]?.floatFrame, Displays.holder(of: frame, in: screens)?.key != to.key {
             carryFloat(id, from: from, to: to, oldScreens: screens)
         }

@@ -52,10 +52,13 @@ final class WMHost {
 
     /// Focus, clear-focus and raises in order, each waiting for the previous one: they touch
     /// different apps' threads, and a raise that overtook a focus would be buried by it.
-    private enum Op { case focus(WindowID), raise([WindowID]), clear }
+    private enum Op { case focus(WindowID, generation: Int), raise([WindowID]), clear }
     private var ops: [Op] = []
     private var opRunning = false
     private var opToken = 0
+    /// Counts changes of the core's focus. A focus waiting on a hung app's thread checks it
+    /// when it finally runs, so it can't take focus back from where you've gone since.
+    private let focusGeneration = OSAllocatedUnfairLock(initialState: 0)
     /// A hung app must not hold up the queue for longer than this.
     static let opTimeout: TimeInterval = 0.5
 
@@ -186,13 +189,17 @@ final class WMHost {
         wmLog.info("app quit: pid \(pid) \(app.bundleIdentifier ?? "?", privacy: .public), managed windows \(known.map(\.id), privacy: .public)")
         workers.removeValue(forKey: pid)?.stop()
         awaitingScans.remove(pid)
-        // Quitting an app destroys its windows without a word to its observer.
+        // What it answered before it quit: a sync would bring its windows back.
+        scans[pid] = nil
+        // Quitting an app destroys its windows without a word to its observer. The background
+        // tabs first, or one of them would stand in for the window.
         for info in known {
             if info.workspace == core.currentWorkspace { lastLoss = (Self.now(), pid) }
-            feed(.windowDisappeared(info.id))
+            for id in info.tabs + [info.id] { feed(.windowDisappeared(id)) }
         }
         lastFacts = lastFacts.filter { $0.value.pid != pid }
-        if !synced, awaitingScans.isEmpty { finishSync() }
+        // The last app a sync (the first, or a re-sync) was waiting for.
+        if syncDeadline != nil, awaitingScans.isEmpty { finishSync() }
     }
 
     private func activated(_ n: Notification, _ active: Bool) {
@@ -299,13 +306,19 @@ final class WMHost {
         let silent = awaitingScans.union(unanswered)
         awaitingScans = []
         unanswered = []
+        let live = WindowServer.liveWindowIDs()
+        // Listed, but their apps were too slow to describe them: as if those hadn't answered.
+        let unread = scans.values.reduce(into: Set<WindowID>()) { $0.formUnion($1.unread) }
         var all: [WindowFacts] = []
         for scan in scans.values {
-            all += scan.windows
-            for f in scan.windows { lastFacts[f.id] = f }
+            // A window can have closed since its app answered, while the sync waited for others.
+            // An empty list means the call failed: don't drop everything.
+            for f in scan.windows where live.isEmpty || live.contains(f.id) {
+                all.append(f)
+                lastFacts[f.id] = f
+            }
         }
         var listed = Set(all.map(\.id))
-        let live = WindowServer.liveWindowIDs()
         let shown = WindowServer.shownWindowIDs()
         var unlisted: [WindowID] = []
         for info in core.windowList() where !listed.contains(info.id) && live.contains(info.id) {
@@ -316,7 +329,7 @@ final class WMHost {
             // test: a Finder tab kept as a column of its own), so it goes; it comes back as a
             // tab when it's selected. A tab group is accounted for if one of its tabs is listed.
             guard let f = lastFacts[info.id], !info.tabs.contains(where: listed.contains) else { continue }
-            let answered = !silent.contains(info.pid) && !info.isFullscreen
+            let answered = !silent.contains(info.pid) && !unread.contains(info.id) && !info.isFullscreen
             if answered {
                 guard info.isMinimised || shown.contains(info.id) else { continue }
                 unlisted.append(info.id)
@@ -377,7 +390,9 @@ final class WMHost {
             let wasKnown = core.knows(id)
             if wasKnown, core.window(id)?.workspace == core.currentWorkspace { lastLoss = (Self.now(), pid) }
             feed(.windowDisappeared(id))
-            if wasKnown { pruneDeadTabs(again: true) }
+            // Its background tabs die silently with it (wm-core 8.6), and the last one may stand
+            // in for the window by now.
+            if wasKnown { pruneDead(pid: pid, again: true) }
         case .userFrame(let id, let r):
             feed(.frameReported(id, r, requested: nil))
         case .frameRead(let id, let r, let requested, let latency):
@@ -409,8 +424,13 @@ final class WMHost {
             if awaitingScans.isEmpty { finishSync() }
             return
         }
+        guard purpose == .start, let scan else { return }
+        // An app launched while the first sync waits for others: the sync takes its windows too.
+        guard synced else {
+            scans[pid] = scan
+            return
+        }
         // An app launched (or turned regular) after the sync: its windows are new.
-        guard synced, purpose == .start, let scan else { return }
         for f in scan.windows {
             lastFacts[f.id] = f
             if !core.knows(f.id) { discovered(f, axWindows: scan.ids) }
@@ -604,23 +624,6 @@ final class WMHost {
         }
     }
 
-    /// Background tabs die silently when their window closes (wm-core 8.6): check every
-    /// tab group against the window server, now and again shortly after.
-    private func pruneDeadTabs(again: Bool) {
-        let groups = core.windowList().filter { !$0.tabs.isEmpty }
-        if !groups.isEmpty {
-            let live = WindowServer.liveWindowIDs()
-            for g in groups {
-                for id in [g.id] + g.tabs where !live.contains(id) { feed(.windowDisappeared(id)) }
-            }
-        }
-        if again {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                MainActor.assumeIsolated { self?.pruneDeadTabs(again: false) }
-            }
-        }
-    }
-
     // MARK: Inputs from the module (keys, CLI, swipes, pointer)
 
     func run(_ command: Command) {
@@ -663,10 +666,12 @@ final class WMHost {
         while !inputs.isEmpty {
             let next = inputs.removeFirst()
             let workspace = core.currentWorkspace
+            let focused = core.focusedWindow
             let start = DispatchTime.now().uptimeNanoseconds
             let effects = core.handle(next, at: Self.now())
             stats.recordCore(Self.seconds(since: start), kind: next.kindName)
             if core.currentWorkspace != workspace { lastLoss = nil }
+            if core.focusedWindow != focused { focusGeneration.withLock { $0 += 1 } }
             apply(effects)
         }
         handling = false
@@ -679,16 +684,11 @@ final class WMHost {
             case .setFrame(let id, let r):
                 worker(for: id)?.setFrame(id, r)
             case .focus(let id, _):
-                enqueue(.focus(id))
+                enqueue(.focus(id, generation: focusGeneration.withLock { $0 }))
             case .clearFocus:
                 enqueue(.clear)
             case .raiseFloating(let ids):
-                // Raising a window of the app that has focus makes it that app's key window,
-                // which comes back as a focus change and undoes the focus just given. Those
-                // stay under the focused window; other apps' floating windows go on top.
-                let focused = core.focusedWindow
-                let focusedPid = focused.flatMap { lastFacts[$0]?.pid ?? core.window($0)?.pid }
-                let raise = ids.filter { id in id == focused || focusedPid == nil || pid(of: id) != focusedPid }
+                let raise = raisable(ids)
                 if !raise.isEmpty { enqueue(.raise(raise)) }
             case .warpPointer(_, let frame, _, let onlyIfOutside),
                  .warpPointerToDisplay(_, let frame, let onlyIfOutside):
@@ -699,6 +699,15 @@ final class WMHost {
                 scheduleSave(snap)
             }
         }
+    }
+
+    /// Raising a window of the app that has focus makes it that app's key window, which comes
+    /// back as a focus change and undoes the focus just given. Those stay under the focused
+    /// window; other apps' floating windows go on top.
+    private func raisable(_ ids: [WindowID]) -> [WindowID] {
+        let focused = core.focusedWindow
+        let focusedPid = focused.flatMap { pid(of: $0) }
+        return ids.filter { id in id == focused || focusedPid == nil || pid(of: id) != focusedPid }
     }
 
     private func pid(of id: WindowID) -> pid_t? { lastFacts[id]?.pid ?? core.window(id)?.pid }
@@ -734,9 +743,10 @@ final class WMHost {
             MainActor.assumeIsolated { self?.opFinished(token) }
         }
         switch ops.removeFirst() {
-        case .focus(let id):
+        case .focus(let id, let generation):
             guard let w = worker(for: id) else { return done() }
-            w.focus(id, done: done)
+            let current = focusGeneration
+            w.focus(id, isWanted: { current.withLock { $0 } == generation }, done: done)
         case .clear:
             // Nothing to focus here: make teacup frontmost rather than leave keys going to a
             // parked window. Not Finder: its windows on other workspaces would come back as
@@ -750,7 +760,8 @@ final class WMHost {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self, !self.ops.contains(where: { if case .raise = $0 { true } else { false } }) else { return }
-                    self.raise(ids[...], done: {})
+                    // Focus may have moved since, to one of these windows' apps.
+                    self.raise(self.raisable(ids)[...], done: {})
                 }
             }
         }

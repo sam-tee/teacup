@@ -44,8 +44,10 @@ enum KeybindRunner {
         p.standardError = pipe
         // Read on a background queue as output arrives, so a chatty command never fills the
         // pipe and blocks. Ends at EOF: when the command, and anything it left running with
-        // the pipe, has gone.
-        pipe.fileHandleForReading.readabilityHandler = { handle in
+        // the pipe, has gone. Until then the handler holds on to the pipe: released, it would
+        // close, and something left running (`daemon &`) would be killed the next time it printed.
+        pipe.fileHandleForReading.readabilityHandler = { [pipe] handle in
+            _ = pipe
             let data = handle.availableData
             guard !data.isEmpty else {
                 handle.readabilityHandler = nil
@@ -67,6 +69,7 @@ enum KeybindRunner {
             try p.run()
             keybindLog.info("\(id, privacy: .public): ran \(command, privacy: .public) (pid \(p.processIdentifier))")
         } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
             keybindLog.error("\(id, privacy: .public) failed to start: \(String(describing: error), privacy: .public)")
         }
     }

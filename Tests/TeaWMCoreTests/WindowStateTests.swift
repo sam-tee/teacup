@@ -289,3 +289,84 @@ import Testing
         #expect(h.focused == 10)
     }
 }
+
+@Suite struct FullscreenFloatingTests {
+    @Test(arguments: [false, true]) func aFullscreenFloatingWindowIsLeftAlone(sticky: Bool) {
+        var h = Harness()
+        h.open(1)
+        h.open(2)
+        h.open(3, resizable: false)
+        if sticky { h.cmd("toggle-sticky") }
+        #expect(h.focused == 3)
+        let e = h.send(.fullscreenChanged(3, isFullscreen: true))
+        #expect(e.frames[3] == nil)
+        #expect(h.frame(3) == nil)
+        h.cmd("focus left")
+        let moved = h.cmd("cycle-width")
+        #expect(moved.frames[3] == nil)
+        #expect(!moved.raised.joined().contains(3))
+        #expect(h.wm.rescueFrames()[3] == nil)
+        // Back from fullscreen, it's sent to where it floats again.
+        let back = h.send(.fullscreenChanged(3, isFullscreen: false))
+        #expect(back.frames[3] == rect(440, 225, 800, 600))
+    }
+}
+
+@Suite struct FullscreenIgnoreFocusTests {
+    @Test func goingToAnIgnoredFullscreenWindowElsewhereLeavesMacOSFocusOnIt() {
+        var config = WMConfig()
+        config.rules = [WMRule(bundleID: "app.2", nativeFullscreen: .ignore)]
+        var h = Harness(config)
+        h.open(1)
+        h.open(2)
+        h.open(3, resizable: false)
+        h.send(.focusChanged(2))
+        h.send(.fullscreenChanged(2, isFullscreen: true))
+        h.cmd("workspace 2")
+        h.open(4)
+        // ⌘-Tab back to the fullscreen window: its Space is in front already.
+        let e = h.send(.focusChanged(2), after: 30)
+        #expect(h.current == 1)
+        #expect(e.focused.isEmpty && !e.clearsFocus && e.raised.isEmpty && e.warps.isEmpty)
+    }
+}
+
+@Suite struct ComingBackTests {
+    @Test func aStackRemembersItsRowWhenAWindowAboveCloses() {
+        var h = Harness()
+        for id: WindowID in 1 ... 4 { h.open(id) }
+        h.cmd("focus left")
+        h.cmd("focus left")
+        h.cmd("focus left")
+        h.cmd("consume")
+        h.cmd("consume")
+        #expect(h.columns() == [[1, 2, 3], [4]])
+        h.cmd("focus down") // 2
+        h.cmd("focus right") // 4
+        h.close(1)
+        h.cmd("focus left")
+        #expect(h.focused == 2)
+    }
+
+    @Test func aMinimisedFullWidthWindowKeepsTheWidthFromBefore() throws {
+        var h = Harness()
+        h.open(1)
+        h.open(2)
+        h.cmd("cycle-width")
+        let width = h.width(1)
+        #expect(width?.spec != .fraction(0.5))
+        h.cmd("toggle-full-width")
+        h.send(.windowMinimised(2))
+        // Also through a restart while it's minimised.
+        let saved = try JSONDecoder().decode(WMSnapshot.self, from: JSONEncoder().encode(h.wm.snapshot()))
+        var r = Harness(snapshot: saved)
+        r.send(.syncWindows([facts(1), facts(2, minimised: true)], focused: 1))
+        for var x in [h, r] {
+            x.send(.windowRestored(2))
+            #expect(x.width(1)?.spec == .full)
+            x.cmd("focus right")
+            x.cmd("toggle-full-width")
+            #expect(x.width(1) == width)
+        }
+    }
+}

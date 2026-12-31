@@ -199,15 +199,17 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
     // MARK: Filtering
 
     private func refilter(keepSelection: Bool) {
-        let selectedID = keepSelection && table.selectedRow >= 0 && table.selectedRow < filtered.count
-            ? filtered[table.selectedRow].id : nil
+        // Read before `reloadData`, which drops a selection past the new end.
+        let selectedRow = table.selectedRow
+        let selectedID = keepSelection && selectedRow >= 0 && selectedRow < filtered.count
+            ? filtered[selectedRow].id : nil
         // Fuzzy mode ranks by match quality, so after typing the best match is row 0.
         filtered = SearchQuery(search.stringValue, mode: history.searchMode).filter(history.items, text: \.searchText)
         table.reloadData()
         resize()
         var row = 0
         if let selectedID, let idx = filtered.firstIndex(where: { $0.id == selectedID }) { row = idx }
-        else if keepSelection { row = min(max(table.selectedRow, 0), max(filtered.count - 1, 0)) }
+        else if keepSelection { row = min(max(selectedRow, 0), max(filtered.count - 1, 0)) }
         if !filtered.isEmpty {
             table.selectRowIndexes([row], byExtendingSelection: false)
             table.scrollRowToVisible(row)

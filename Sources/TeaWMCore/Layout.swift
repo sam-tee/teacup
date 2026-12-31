@@ -58,7 +58,7 @@ extension WMCore {
                 out[id] = park ? parked(rect, on: s) : rect
             }
         }
-        for id in w.floating where !(windows[id]?.isAway ?? true) {
+        for id in w.floating where !(windows[id]?.isUnplaced ?? true) {
             out[id] = floatFrame(id, on: s)
         }
         return out
@@ -120,7 +120,7 @@ extension WMCore {
             }
         }
         if let s = screen(for: currentWorkspace) {
-            for id in sticky where !(windows[id]?.isAway ?? true) {
+            for id in sticky where !(windows[id]?.isUnplaced ?? true) {
                 out[id] = floatFrame(id, on: s)
             }
         }
@@ -138,7 +138,7 @@ extension WMCore {
     func targetFrame(of id: WindowID) -> Rect? {
         guard let w = windows[id] else { return nil }
         if w.isSticky {
-            guard !w.isAway, let s = screen(for: currentWorkspace) else { return nil }
+            guard !w.isUnplaced, let s = screen(for: currentWorkspace) else { return nil }
             return floatFrame(id, on: s)
         }
         guard let n = workspaceOf(id), let r = arrange(n)[id] else { return nil }
@@ -150,7 +150,7 @@ extension WMCore {
     /// workspace's and the sticky ones, with the focused one last so raising them doesn't bury it.
     func raiseOrder() -> [WindowID] {
         let others = Set(shown.values).subtracting([currentWorkspace]).sorted().flatMap { ws($0).floating }
-        var order = (others + ws(currentWorkspace).floating + sticky).filter { !(windows[$0]?.isAway ?? true) }
+        var order = (others + ws(currentWorkspace).floating + sticky).filter { !(windows[$0]?.isUnplaced ?? true) }
         if let f = focusedWindow, let i = order.firstIndex(of: f) {
             order.remove(at: i)
             order.append(f)

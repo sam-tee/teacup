@@ -50,10 +50,12 @@ struct AppScan {
     /// `AXWindows`, every subrole (the core decides what to manage), minus windows still
     /// waiting for a title.
     var windows: [WindowFacts]
+    /// Listed too, but the app didn't answer in time when asked about them.
+    var unread: Set<WindowID> = []
     var focused: WindowID?
     var main: WindowID?
 
-    var ids: Set<WindowID> { Set(windows.map(\.id)) }
+    var ids: Set<WindowID> { unread.union(windows.map(\.id)) }
 }
 
 /// One thread per app (design 2.3), with its own run loop, owning the app's `AXObserver` and
@@ -96,6 +98,13 @@ final class AppWorker: @unchecked Sendable {
     private var enhancedUITimer: CFRunLoopTimer?
     /// `AXFullScreen` as last read, for the cheap re-checks that don't need a whole scan.
     private var lastFullscreen: [WindowID: Bool] = [:]
+    /// Window notifications the app didn't let us register for; tried again at the next scan.
+    private var unregistered: [AXKey: [String]] = [:]
+    /// Windows an app was too slow to describe are read again, a few times at most.
+    private var rereadTimer: CFRunLoopTimer?
+    private var rereads = 0
+    /// Windows `facts` couldn't read since the last scan began.
+    private var unreadable: Set<WindowID> = []
 
     /// A frame request and when `setFrame` queued it, for the round-trip time in `status`.
     private struct FrameJob {
@@ -120,6 +129,9 @@ final class AppWorker: @unchecked Sendable {
     static let rereadDelays: [TimeInterval] = [0.08, 0.2, 0.45]
     /// How long a new untitled window is held back waiting for its title.
     static let titleWait: TimeInterval = 0.5
+    /// How long after a timeout an app's windows are read again, and how many times in a row.
+    static let rereadDelay: TimeInterval = 1
+    static let maxRereads = 5
 
     /// For an app launched while the WM runs: its first windows are new windows, so they get
     /// the same wait for a title as `AXWindowCreated` ones. Apps found at start-up don't: the
@@ -244,30 +256,43 @@ final class AppWorker: @unchecked Sendable {
         // another (step 4). Notifications stay registered on the element; only the ID moves.
         guard let id = AXPrivate.windowID(of: w) else { return tracked[key] }
         if let known = tracked[key] {
+            if let missed = unregistered[key] { register(w, key, missed) }
             if known == id { return id }
             Self.log.info("\(self.name, privacy: .public): window \(known)'s element is window \(id) now")
             if let e = elements[known], CFEqual(e, w) { elements[known] = nil }
-            if let old = elements[id], !CFEqual(old, w) { tracked[AXKey(element: old)] = nil }
+            if let old = elements[id], !CFEqual(old, w) { drop(old) }
             tracked[key] = id
             elements[id] = w
             return id
         }
         // A tab coming back to AX gets a new element with a known ID: replace the old one.
-        if let old = elements[id] { tracked[AXKey(element: old)] = nil }
+        if let old = elements[id] { drop(old) }
         tracked[key] = id
         elements[id] = w
-        if let observer {
-            let refcon = Unmanaged.passUnretained(self).toOpaque()
-            for n in Self.windowNotifications {
-                AXObserverAddNotification(observer, w, n as CFString, refcon)
+        register(w, key, Self.windowNotifications)
+        return id
+    }
+
+    private func drop(_ old: AXUIElement) {
+        tracked[AXKey(element: old)] = nil
+        unregistered[AXKey(element: old)] = nil
+    }
+
+    private func register(_ w: AXUIElement, _ key: AXKey, _ names: [String]) {
+        guard let observer else { return }
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let failed = names.filter { n in
+            switch AXObserverAddNotification(observer, w, n as CFString, refcon) {
+            case .success, .notificationAlreadyRegistered, .notificationUnsupported: false
+            default: true
             }
         }
-        return id
+        unregistered[key] = failed.isEmpty ? nil : failed
     }
 
     private func untrack(_ id: WindowID) {
         if let w = elements.removeValue(forKey: id) {
-            tracked[AXKey(element: w)] = nil
+            drop(w)
             if let observer {
                 for n in Self.windowNotifications { AXObserverRemoveNotification(observer, w, n as CFString) }
             }
@@ -284,20 +309,41 @@ final class AppWorker: @unchecked Sendable {
         }
         observer = nil
         tracked = [:]
+        unregistered = [:]
         elements = [:]
     }
 
     // MARK: Reading
 
+    /// Nil if it isn't a window, or if the app was too slow to say: guessing would leave the
+    /// window unmanaged or floating for good, so it's read again shortly instead.
     private func facts(_ w: AXUIElement, id: WindowID) -> WindowFacts? {
-        let f = AX.facts(w, id: id, pid: pid, bundleID: bundleID, appHidden: appHidden)
-        if let f { lastFullscreen[id] = f.isFullscreen }
-        return f
+        // Once more straight away: a busy app usually answers the second time.
+        for _ in 0 ..< 2 {
+            do {
+                let f = try AX.facts(w, id: id, pid: pid, bundleID: bundleID, appHidden: appHidden)
+                if let f { lastFullscreen[id] = f.isFullscreen }
+                return f
+            } catch {}
+        }
+        unreadable.insert(id)
+        scheduleReread()
+        return nil
+    }
+
+    private func scheduleReread() {
+        guard rereadTimer == nil, rereads < Self.maxRereads else { return }
+        rereads += 1
+        rereadTimer = after(Self.rereadDelay) { [self] in
+            rereadTimer = nil
+            requestRefresh(.space)
+        }
     }
 
     /// `AXWindows` as facts; nil if the app didn't answer.
     private func scan() -> AppScan? {
         guard let windows = AX.elements(axApp, kAXWindowsAttribute) else { return nil }
+        unreadable = []
         var out: [WindowFacts] = []
         for w in windows {
             guard let id = track(w), waitingForTitle[id] == nil, let f = facts(w, id: id) else { continue }
@@ -305,7 +351,8 @@ final class AppWorker: @unchecked Sendable {
         }
         let focused = AX.element(axApp, kAXFocusedWindowAttribute).flatMap { AXPrivate.windowID(of: $0) }
         let main = AX.element(axApp, kAXMainWindowAttribute).flatMap { AXPrivate.windowID(of: $0) }
-        return AppScan(windows: out, focused: focused, main: main)
+        if unreadable.isEmpty { rereads = 0 }
+        return AppScan(windows: out, unread: unreadable, focused: focused, main: main)
     }
 
     private func axWindowIDs() -> Set<WindowID> {
@@ -350,7 +397,11 @@ final class AppWorker: @unchecked Sendable {
         perform { [self] in
             guard let reason = refreshPending else { return }
             refreshPending = nil
-            if let s = scan() { emit(.refresh(s, reason)) }
+            if let s = scan() {
+                emit(.refresh(s, reason))
+            } else if !unreadable.isEmpty {
+                scheduleReread() // still not answering
+            }
         }
     }
 
@@ -473,6 +524,8 @@ final class AppWorker: @unchecked Sendable {
                 }
                 // The late echo of our own write, from an app that applies frames slowly.
                 if let req = lastRequested[id], r.isClose(to: req) { continue }
+                // It's where you put it now, so going back to the frame we asked for isn't an echo.
+                lastRequested[id] = nil
                 emit(.userFrame(id, r))
             }
             if fullscreenFlipped { requestRefresh(.space) }
@@ -598,10 +651,12 @@ final class AppWorker: @unchecked Sendable {
 
     /// Spike 3's `ax` method: `AXRaise`, `AXMain`, then the app's `AXFrontmost`. It also brings
     /// a native-fullscreen window's Space forward, which `NSRunningApplication.activate()` did
-    /// only half the time.
-    func focus(_ id: WindowID, done: @escaping @Sendable () -> Void) {
+    /// only half the time. Skipped if it's no longer `isWanted` by the time a slow app gets to it.
+    func focus(_ id: WindowID, isWanted: @escaping @Sendable () -> Bool, done: @escaping @Sendable () -> Void) {
         perform { [self] in
-            if let w = element(for: id) {
+            if !isWanted() {
+                Self.log.info("focus: \(id) in \(self.name, privacy: .public) came too late; focus has moved on")
+            } else if let w = element(for: id) {
                 AX.perform(w, kAXRaiseAction)
                 AX.set(w, kAXMainAttribute, true)
                 AX.set(axApp, kAXFrontmostAttribute, true)

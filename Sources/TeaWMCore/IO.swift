@@ -230,6 +230,8 @@ public struct AwaySnapshot: Codable, Equatable, Sendable {
     public var window: WindowRef
     public var column: Int
     public var width: SavedWidth
+    /// What `toggle-full-width` goes back to. Missing in files saved before this was kept.
+    public var previous: SavedWidth?
     public var wasFloating: Bool
     public var frame: Rect?
 }

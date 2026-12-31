@@ -126,10 +126,17 @@ final class ClipStore {
     }
 
     /// Deletes items; their contents go with them (`ON DELETE CASCADE`), overwritten on disk
-    /// (`secure_delete`).
+    /// (`secure_delete`). The log still holds what was written to it before, so it's folded
+    /// into the database and emptied straight away.
     func delete(_ ids: [Int]) throws {
         guard !ids.isEmpty else { return }
         try db.run("DELETE FROM items WHERE id IN (\(ids.map(String.init).joined(separator: ",")))")
+        do {
+            try db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+        } catch {
+            // The items are gone all the same; the next checkpoint empties the log.
+            utilsLog.error("clipboard: could not empty the log after a delete: \(String(describing: error), privacy: .public)")
+        }
     }
 
     // MARK: Contents
@@ -150,6 +157,14 @@ final class ClipStore {
         try db.run("SELECT data FROM contents WHERE item_id = ? AND type IN (\(marks)) ORDER BY pb_index, rep_index LIMIT 1",
                    [.int(Int64(id))] + types.map { .text($0) }) { r in data = r.blob(0) }
         return data
+    }
+
+    /// The plain text of every pasteboard item that has some, one per line; nil if none has.
+    func text(_ id: Int) throws -> String? {
+        var parts: [String] = []
+        try db.run("SELECT data FROM contents WHERE item_id = ? AND type = ? ORDER BY pb_index, rep_index",
+                   [.int(Int64(id)), .text(ClipType.string)]) { r in parts.append(String(decoding: r.blob(0), as: UTF8.self)) }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n")
     }
 
     // MARK: Hash

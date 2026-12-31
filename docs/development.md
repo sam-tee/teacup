@@ -63,7 +63,7 @@ The repository lives on [git.samtee.uk](https://git.samtee.uk/Cuppa/teacup), and
 
 To cut a release:
 
-1. Set the version in `nix/package.nix` (`version = "0.2.0";`). It's the only place it lives: the build writes it into each app's `Info.plist`. Commit it.
+1. Set the version in `nix/package.nix` (`version = "0.2.0";`). It's the only place it lives: the build writes it into each app's `Info.plist`, and the apps and the CLI read it from there. Commit it.
 2. Tag that commit and push both to forgejo:
 
    ```sh

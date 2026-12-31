@@ -1,4 +1,5 @@
 import ApplicationServices
+import Carbon.HIToolbox
 import Foundation
 import TeaKit
 import TeaUtilsCore
@@ -33,6 +34,9 @@ final class CapsLockEngine: @unchecked Sendable {
     private var timer: CFRunLoopTimer?
     private var machine = TapHold()
     private var settings: Settings?
+    /// Secure Input was on at some point during this hold, so the release may have been hidden
+    /// from the tap.
+    private var secureInputDuringHold = false
     /// Kept across rebuilds of the tap, for `status`.
     let counters = TapCounters()
     private let source: CGEventSource? = {
@@ -98,7 +102,10 @@ final class CapsLockEngine: @unchecked Sendable {
         sync { [self] in
             guard let tap, let settings else { return .off }
             if CFMachPortIsValid(tap) {
-                if CGEvent.tapIsEnabled(tap: tap) { return .healthy }
+                if CGEvent.tapIsEnabled(tap: tap) {
+                    if releaseWasMissed() { perform(machine.reset(), proxy: nil, event: nil) }
+                    return .healthy
+                }
                 perform(machine.reset(), proxy: nil, event: nil)
                 CGEvent.tapEnable(tap: tap, enable: true)
                 if CGEvent.tapIsEnabled(tap: tap) { return .reenabled }
@@ -205,6 +212,10 @@ final class CapsLockEngine: @unchecked Sendable {
         default: input = .otherUp // button ups, drags, scrolling
         }
 
+        if releaseWasMissed() {
+            perform(machine.reset(), proxy: proxy, event: event)
+            event.flags.subtract(Self.flags(settings.hold))
+        }
         let effects = machine.handle(input)
         perform(effects, proxy: proxy, event: event)
         if effects.contains(.swallow) {
@@ -213,6 +224,19 @@ final class CapsLockEngine: @unchecked Sendable {
         }
         if effects.contains(.addHold) { event.flags.formUnion(Self.flags(settings.hold)) }
         return Unmanaged.passUnretained(event)
+    }
+
+    /// Whether Caps Lock was let go without the tap seeing it. With Secure Input on (a focused
+    /// password field) macOS gives taps no key events, only clicks, scrolling and modifiers, so
+    /// a hold would last until the next press. The key's own state is asked only once Secure
+    /// Input has been on during the hold: an ordinary hold relies on the events alone.
+    private func releaseWasMissed() -> Bool {
+        guard machine.state == .held else {
+            secureInputDuringHold = false
+            return false
+        }
+        if IsSecureEventInputEnabled() { secureInputDuringHold = true }
+        return secureInputDuringHold && !CGEventSource.keyState(.hidSystemState, key: Self.trigger)
     }
 
     /// `proxy` is set inside the tap callback: events posted through it enter the stream
