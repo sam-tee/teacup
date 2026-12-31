@@ -210,7 +210,10 @@ public struct ClipFilter {
     public func skip(contents: ClipContents, text: String?) -> Skip? {
         guard !contents.isEmpty else { return .nothingStorable }
         guard let text else { return nil }
-        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && contents.allSatisfy({ $0.count == 1 }) {
+        // Not an image or files that came with an empty string.
+        let notText = ClipType.images.union([ClipType.fileURL])
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           contents.allSatisfy({ $0.count == 1 && !notText.contains($0[0].type) }) {
             return .blank
         }
         let range = NSRange(text.startIndex..., in: text)

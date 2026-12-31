@@ -30,6 +30,7 @@ final class ClipboardHistory {
     var searchMode: SearchMode { settings.searchMode }
     private var changeCount = 0
     private var timer: Timer?
+    private var deactivationObserver: NSObjectProtocol?
 
     let dbURL: URL
     private var store: ClipStore?
@@ -68,6 +69,14 @@ final class ClipboardHistory {
         changeCount = NSPasteboard.general.changeCount
         identifyCurrent()
         restartTimer()
+        // A copy made just before you switch apps belongs to the app you left, so `ignore_apps`
+        // must see that one, not whichever is in front at the next poll.
+        deactivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] n in
+            let left = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated { self?.poll(copiedIn: left) }
+        }
         prune()
         onChange?()
     }
@@ -77,6 +86,8 @@ final class ClipboardHistory {
         guard isRunning else { return }
         timer?.invalidate()
         timer = nil
+        if let deactivationObserver { NSWorkspace.shared.notificationCenter.removeObserver(deactivationObserver) }
+        deactivationObserver = nil
         store = nil
         list = ClipHistoryList()
         ignoreNext = false
@@ -120,6 +131,8 @@ final class ClipboardHistory {
     }
 
     func setIgnoreNext() {
+        // A copy made since the last poll isn't the next one.
+        if isRunning { poll() }
         ignoreNext = true
         onChange?()
     }
@@ -135,7 +148,8 @@ final class ClipboardHistory {
         return currentState
     }
 
-    private func poll() {
+    /// - Parameter app: the app the copy was made in, if it's not the one in front.
+    private func poll(copiedIn app: NSRunningApplication? = nil) {
         let pb = NSPasteboard.general
         guard pb.changeCount != changeCount else { return }
         changeCount = pb.changeCount
@@ -147,7 +161,7 @@ final class ClipboardHistory {
             onChange?()
             return
         }
-        capture(pb)
+        capture(pb, from: app ?? NSWorkspace.shared.frontmostApplication)
     }
 
     /// At start: which item, if any, is on the clipboard already. Reads it as a capture
@@ -177,8 +191,7 @@ final class ClipboardHistory {
         return contents
     }
 
-    private func capture(_ pb: NSPasteboard) {
-        let front = NSWorkspace.shared.frontmostApplication
+    private func capture(_ pb: NSPasteboard, from front: NSRunningApplication?) {
         if let skip = filter.skip(types: (pb.types ?? []).map(\.rawValue), app: front?.bundleIdentifier) {
             return skipped(skip)
         }
@@ -251,10 +264,12 @@ final class ClipboardHistory {
         onChange?()
     }
 
+    /// False if there's no such item, or it couldn't be deleted from the database (it's kept
+    /// then: it would be back at the next start).
     @discardableResult
     func delete(_ id: Int) -> Bool {
-        guard list.remove(id) else { return false }
-        write { try $0.delete([id]) }
+        guard list.item(id) != nil, write({ try $0.delete([id]) }) else { return false }
+        list.remove(id)
         onChange?()
         return true
     }
@@ -268,19 +283,20 @@ final class ClipboardHistory {
         return true
     }
 
-    /// Returns how many items went.
+    /// Returns how many items went, or nil if they couldn't be deleted from the database.
     @discardableResult
-    func clear(includingPinned: Bool) -> Int {
-        let removed = list.clear(includingPinned: includingPinned)
-        write { try $0.delete(removed) }
+    func clear(includingPinned: Bool) -> Int? {
+        var rest = list
+        let removed = rest.clear(includingPinned: includingPinned)
+        guard write({ try $0.delete(removed) }) else { return nil }
+        list = rest
         onChange?()
         return removed.count
     }
 
     /// Full text of an item (the in-memory copy may be truncated).
     func fullText(_ item: ClipItem) -> String? {
-        guard let data = try? store?.firstData(item.id, types: [ClipType.string]) else { return item.text }
-        return String(decoding: data, as: UTF8.self)
+        (try? store?.text(item.id)) ?? item.text
     }
 
     func imageData(_ item: ClipItem) -> Data? {
@@ -296,10 +312,16 @@ final class ClipboardHistory {
         return removed
     }
 
-    private func write(_ body: (ClipStore) throws -> Void) {
-        guard let store else { return }
-        do { try body(store) } catch {
+    /// Whether it worked; the log says why if not.
+    @discardableResult
+    private func write(_ body: (ClipStore) throws -> Void) -> Bool {
+        guard let store else { return false }
+        do {
+            try body(store)
+            return true
+        } catch {
             utilsLog.error("clipboard: write failed: \(String(describing: error), privacy: .public)")
+            return false
         }
     }
 }

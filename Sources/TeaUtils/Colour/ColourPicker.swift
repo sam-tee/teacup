@@ -10,6 +10,9 @@ import TeaUtilsCore
 @MainActor
 final class ColourPicker {
     private(set) var isActive = false
+    /// Counts `pick` calls, so one that was cancelled while its capture was starting can tell
+    /// that a later one has taken over.
+    private var generation = 0
     private var sampler: ScreenSampler?
     private var catchers: [NSWindow] = []
     private var loupeWindow: NSWindow?
@@ -31,6 +34,8 @@ final class ColourPicker {
         guard !isActive else { throw PickerError.busy }
         guard ScreenSampler.hasAccess else { throw PickerError.permission }
         isActive = true
+        generation += 1
+        let mine = generation
         // Catchers go up first, inert (click-through), so ScreenCaptureKit lists our app
         // and can exclude it; they only start swallowing input once capture is running.
         showCatchers()
@@ -40,14 +45,16 @@ final class ColourPicker {
             try await sampler.start()
         } catch {
             sampler.stop()
-            let wasActive = isActive
+            // Cancelled meanwhile: `finish` has run, and running it now would close a newer picker.
+            guard isActive, mine == generation else { return nil }
             finish(nil)
-            if !wasActive || error is CancellationError { return nil }
+            if error is CancellationError { return nil }
             utilsLog.error("colour picker: capture failed: \(String(describing: error), privacy: .public)")
             throw (error as? PickerError) ?? PickerError.captureFailed
         }
-        // Cancelled (second hotkey press, Ctrl-C) while the capture was starting.
-        guard isActive else {
+        // Cancelled (second hotkey press, Ctrl-C) while the capture was starting, and perhaps
+        // opened again since.
+        guard isActive, mine == generation else {
             sampler.stop()
             return nil
         }
@@ -146,6 +153,9 @@ final class ColourPicker {
                 utilsLog.info("colour picker: first sample \(patch.centre.hex, privacy: .public) at \(Int(mouse.x), privacy: .public),\(Int(mouse.y), privacy: .public)")
             }
             loupe.update(image: patch.image, colour: patch.centre, pixels: n)
+        } else {
+            // Nothing from this display yet: a click mustn't pick the last one's colour.
+            current = nil
         }
     }
 

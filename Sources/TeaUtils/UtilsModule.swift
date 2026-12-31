@@ -665,7 +665,7 @@ public final class UtilsModule: NSObject, TeaModule {
             return .ok()
         case "delete", "rm":
             try noMore(1)
-            history.delete(try id())
+            guard history.delete(try id()) else { return .fail("could not delete it (see the log)") }
             return .ok()
         case "pin", "unpin":
             try noMore(1)
@@ -674,7 +674,7 @@ public final class UtilsModule: NSObject, TeaModule {
         case "clear":
             let all = args.flag("--all")
             try noMore()
-            let n = history.clear(includingPinned: all)
+            guard let n = history.clear(includingPinned: all) else { return .fail("could not clear the history (see the log)") }
             return .ok("removed \(n) item\(n == 1 ? "" : "s")")
         case "pause", "resume":
             try noMore()

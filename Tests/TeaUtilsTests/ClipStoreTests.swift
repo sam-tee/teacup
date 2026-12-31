@@ -146,6 +146,34 @@ private func posixMode(_ url: URL) throws -> Int {
         #expect(try db.scalar("SELECT count(*) FROM items") == 1)
     }
 
+    @Test func deletedContentsAreGoneFromEveryFile() throws {
+        let dir = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appending(path: "clipboard/history.sqlite")
+        let store = try ClipStore(url: url)
+        let secret = "correct horse battery staple"
+        func isOnDisk() throws -> Bool {
+            try [url.path, url.path + "-wal"].contains { path in
+                try Data(contentsOf: URL(fileURLWithPath: path)).range(of: Data(secret.utf8)) != nil
+            }
+        }
+        _ = try store.insert(newItem(text("kept"), title: "kept"), contents: text("kept"))
+        let id = try store.insert(newItem(text(secret), title: secret), contents: text(secret))
+        #expect(try isOnDisk())
+        try store.delete([id])
+        #expect(try !isOnDisk())
+        #expect(try store.loadItems().map(\.title) == ["kept"])
+    }
+
+    @Test func textOfEveryItemInOrder() throws {
+        let store = try ClipStore(inMemory: ())
+        let several: ClipContents = [text("one")[0], [ClipRep(type: ClipType.png, data: Data([1]))], text("two")[0]]
+        let id = try store.insert(newItem(several, title: "one"), contents: several)
+        #expect(try store.text(id) == "one\ntwo")
+        let image: ClipContents = [[ClipRep(type: ClipType.png, data: Data([1]))]]
+        #expect(try store.text(store.insert(newItem(image, title: "Image"), contents: image)) == nil)
+    }
+
     @Test func sameContentsTwiceIsRefused() throws {
         let store = try ClipStore(inMemory: ())
         _ = try store.insert(newItem(text("a"), title: "a"), contents: text("a"))

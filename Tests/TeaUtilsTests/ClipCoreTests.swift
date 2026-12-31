@@ -109,6 +109,9 @@ private func types(_ reps: [ClipRep]) -> [String] { reps.map(\.type) }
         #expect(f.skip(contents: [[rep(ClipType.string, " \n\t")]], text: " \n\t") == .blank)
         // Blank text next to something else (say, rich text) is kept: the rich text is the copy.
         #expect(f.skip(contents: [[rep(ClipType.string, " "), rep(ClipType.rtf, "{}")]], text: " ") == nil)
+        // An image or a file copied with an empty string isn't blank.
+        #expect(f.skip(contents: [[rep(ClipType.png, bytes: 3)]], text: "") == nil)
+        #expect(f.skip(contents: [[rep(ClipType.fileURL, "file:///a")]], text: "") == nil)
     }
 
     @Test func regexpsMatchTheFullText() {
