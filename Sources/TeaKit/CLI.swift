@@ -76,20 +76,22 @@ struct CLI {
             eprint("\(app.cliName): failed to send request")
             return 1
         }
-        guard let line = UnixSocket.readLine(fd),
+        // No limit: this is our own app's answer, and `clip get` can print a large item.
+        guard let line = UnixSocket.readLine(fd, limit: .max),
               let resp = try? JSONDecoder().decode(IPCResponse.self, from: line)
         else {
             eprint("\(app.cliName): no response from \(app.name) (did it quit or crash?)")
             return 1
         }
-        if !resp.stdout.isEmpty { FileHandle.standardOutput.write(Data(terminated(resp.stdout).utf8)) }
-        if !resp.stderr.isEmpty { FileHandle.standardError.write(Data(terminated(resp.stderr).utf8)) }
+        // Not `FileHandle.write`, which crashes if the reader has gone (`teacup status | head -1`).
+        if !resp.stdout.isEmpty { UnixSocket.writeAll(STDOUT_FILENO, Data(terminated(resp.stdout).utf8)) }
+        if !resp.stderr.isEmpty { eprint(resp.stderr) }
         return resp.code
     }
 
     func terminated(_ s: String) -> String { s.hasSuffix("\n") ? s : s + "\n" }
 
     func eprint(_ s: String) {
-        FileHandle.standardError.write(Data(terminated(s).utf8))
+        UnixSocket.writeAll(STDERR_FILENO, Data(terminated(s).utf8))
     }
 }

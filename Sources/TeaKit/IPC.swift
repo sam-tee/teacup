@@ -1,6 +1,16 @@
 import Foundation
 
-public let appVersion = "0.1.0"
+/// From the app bundle's `Info.plist`, which the build writes from `nix/package.nix`. A bare
+/// binary (`swift run`) has none.
+public let appVersion: String = {
+    let key = "CFBundleShortVersionString"
+    if let v = Bundle.main.object(forInfoDictionaryKey: key) as? String { return v }
+    // Run as the CLI, through the `bin/teacup` symlink, the main bundle is the symlink's
+    // directory: look for the app around the real executable (Teacup.app/Contents/MacOS/Teacup).
+    let macOS = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent()
+    let app = macOS?.deletingLastPathComponent().deletingLastPathComponent()
+    return app.flatMap { Bundle(url: $0) }?.object(forInfoDictionaryKey: key) as? String ?? "dev"
+}()
 
 /// One request per connection: the CLI sends its argv, the app replies with
 /// what to print and the exit code. Both are a single JSON line.

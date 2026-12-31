@@ -27,6 +27,8 @@ final class ConfigStore {
     private(set) var keptLastGood = false
     private var hasGoodConfig = false
     private var lastText: String?
+    /// The last read failed, so the next that works counts even if the text is the same.
+    private var readFailed = false
 
     /// Brings a config into force; returns problems found while applying it (binding clashes
     /// the schema couldn't see).
@@ -74,7 +76,8 @@ final class ConfigStore {
             text = lastText ?? ""
             readProblem = "could not read \(url.path)"
         }
-        if !force, readProblem == nil, text == lastText { return }
+        if !force, readProblem == nil, !readFailed, text == lastText { return }
+        readFailed = readProblem != nil
         lastRead = Date()
 
         var found: [String]
@@ -116,16 +119,21 @@ final class ConfigStore {
     /// symlink) and the file itself, through the symlink if it is one (in-place writes).
     /// Re-armed after every reload, because a replaced file orphans the watched inode. Not
     /// the symlink target's directory: under nix-darwin that's /nix/store, which changes all
-    /// the time.
+    /// the time. If the directory doesn't exist yet, the nearest one above it that does is
+    /// watched instead, until it appears.
     private func watch() {
         for w in watchers { w.cancel() }
         watchers = []
-        let paths = [url.deletingLastPathComponent().path, url.resolvingSymlinksInPath().path]
+        var directory = url.deletingLastPathComponent()
+        while !FileManager.default.fileExists(atPath: directory.path), directory.path != "/" {
+            directory.deleteLastPathComponent()
+        }
+        let paths = [directory.path, url.resolvingSymlinksInPath().path]
         for path in Set(paths) {
             if let w = makeWatcher(path) { watchers.append(w) }
         }
         if watchers.isEmpty {
-            configLog.notice("can't watch \(self.url.deletingLastPathComponent().path, privacy: .public) (missing?); use `reload` after creating the config")
+            configLog.notice("can't watch \(directory.path, privacy: .public); use `reload` after changing the config")
         }
     }
 
